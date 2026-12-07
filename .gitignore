@@ -5,6 +5,8 @@ __pycache__/
 **/.*/
 test/
 **/test/
+Archive/
+sandbox
 
 # temporary test files
 test.*
@@ -28,3 +30,6 @@ chroma_db/
 venv/
 mcq_output/
 *.pdf
+
+# Agents
+AGENTS.md
