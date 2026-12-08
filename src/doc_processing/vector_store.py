@@ -67,11 +67,21 @@ class VectorStore:
 
         embeddings_list = [e.cpu().float().tolist() for e in embeddings]
         ids = [f"chunk-{i}" for i in range(len(chunks))]
+
+        normalized_pages = []
+        for cp in chunk_pages:
+            if isinstance(cp, dict):
+                normalized_pages.append({"page_start": cp["page_start"], "page_end": cp["page_end"]})
+            elif isinstance(cp, (tuple, list)) and len(cp) == 2:
+                normalized_pages.append({"page_start": cp[0], "page_end": cp[1]})
+            else:
+                normalized_pages.append({"page_start": cp, "page_end": cp})
+
         metadatas = [
             {
                 "chunk_index": i,
-                "page_start": chunk_pages[i]["page_start"] if isinstance(chunk_pages[i], dict) else (chunk_pages[i][0] if isinstance(chunk_pages[i], tuple) else chunk_pages[i]),
-                "page_end":   chunk_pages[i]["page_end"]   if isinstance(chunk_pages[i], dict) else (chunk_pages[i][1] if isinstance(chunk_pages[i], tuple) else chunk_pages[i]),
+                "page_start": normalized_pages[i]["page_start"],
+                "page_end":   normalized_pages[i]["page_end"],
             }
             for i in range(len(chunks))
         ]
@@ -99,6 +109,25 @@ class VectorStore:
 
         print(f"[VectorStore] Loaded {len(chunks)} chunks for '{pdf_path}'")
         return list(chunks), pages
+
+    def load_with_embeddings(self, pdf_path):
+        """
+        Same as load(), but also returns embeddings in chunk_index order.
+        Returns (chunks, pages, embeddings).
+        """
+        col = self._get_or_create_collection(pdf_path)
+        result = col.get(include=["documents", "metadatas", "embeddings"])
+        combined = sorted(
+            zip(result["metadatas"], result["documents"], result["embeddings"]),
+            key=lambda x: x[0]["chunk_index"],
+        )
+        if not combined:
+            return [], [], []
+        metadatas, chunks, embeddings = zip(*combined)
+        pages = [{"page_start": m["page_start"], "page_end": m["page_end"]}
+                 for m in metadatas]
+        print(f"[VectorStore] Loaded {len(chunks)} chunks for '{pdf_path}'")
+        return list(chunks), pages, list(embeddings)
 
     def query(self, pdf_path, query_embedding, top_k):
         """

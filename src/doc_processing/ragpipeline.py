@@ -138,14 +138,7 @@ class RAGPipeline:
         return self.vector_store.query(pdf_path, query_embedding, top_k or self.top_k)
 
     def _query_llm(self, prompt):
-        """Call the LLM (Groq or local) with the given prompt."""
-        # if self.use_local:
-        #     import ollama
-        #     response = ollama.chat(
-        #         model=config.LOCAL_MODEL,
-        #         messages=[{"role": "user", "content": prompt}]
-        #     )
-        #     return response["message"]["content"]
+        """Call the LLM (Groq) with the given prompt."""
         response = self.client.chat.completions.create(
             model=config.LLM_MODEL,
             messages=[{"role": "user", "content": prompt}],
@@ -155,6 +148,15 @@ class RAGPipeline:
     def query_qna(self, question, pdf_path):
         """Ask a free‑text question and get an answer with citations."""
         retrieved_chunks = self._retrieve(question, pdf_path)
+
+        threshold = getattr(config, "QNA_RELEVANCE_THRESHOLD", None)
+        if threshold is not None and retrieved_chunks:
+            best_distance = min(d for _c, _p, d in retrieved_chunks)
+            if best_distance >= threshold:
+                print(f"[RAG] Skipping QnA — no relevant chunks found "
+                      f"(best distance {best_distance:.3f} >= threshold {threshold})")
+                return None
+
         context = "\n\n".join(
             f"[{self.lc.format_page_citation(page)}] {chunk}"
             for chunk, page, _distance in retrieved_chunks
@@ -349,7 +351,7 @@ class RAGPipeline:
             q = {}
 
             # Question text
-            q_match = re.search(r"(?:\d+\.\s*)?Question:\s*(.+?)(?=\nA\))", block, re.DOTALL)
+            q_match = re.search(r"(?:\d+\.\s*)?Question:\s*(.+?)(?=\n[A-D][\).])", block, re.DOTALL)
             q["question"] = q_match.group(1).strip() if q_match else ""
 
             # Options

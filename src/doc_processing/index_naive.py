@@ -63,24 +63,33 @@ def build_components():
     return lc, vs
 
 
-def embed_chunks_independently(lc: LateChunking, chunks: list) -> list:
+def embed_chunks_independently(lc: LateChunking, chunks: list, batch_size: int = 32) -> list:
+    """
+    Embed chunks independently (no late-chunking window pooling), batched for speed.
+    Length-padded mean pool: sum of token vectors divided by non-padding token count.
+    """
     embeddings = []
-    for chunk in chunks:
-        prefixed = "search_document: " + chunk
+    prefixed = ["search_document: " + c for c in chunks]
+
+    for start in range(0, len(prefixed), batch_size):
+        batch = prefixed[start:start + batch_size]
         tokens = lc.tokenizer(
-            prefixed,
+            batch,
             return_tensors="pt",
+            padding=True,
             truncation=True,
-            max_length=8192,
+            max_length=512,
         )
         tokens = {k: v.to(lc.device) for k, v in tokens.items()}
+
         with torch.inference_mode():
-            outputs = lc.model(
-                input_ids=tokens["input_ids"],
-                attention_mask=tokens["attention_mask"],
-            )
-        emb = outputs.last_hidden_state[0].mean(dim=0)
-        embeddings.append(emb)
+            outputs = lc.model(**tokens)
+
+        mask = tokens["attention_mask"].unsqueeze(-1).float()
+        summed = (outputs.last_hidden_state * mask).sum(dim=1)
+        counts = mask.sum(dim=1).clamp(min=1)
+        embeddings.extend((summed / counts).unbind(0))
+
     return embeddings
 
 

@@ -1,0 +1,19 @@
+{
+  "pdf": "2chapter_software.pdf",
+  "pdf_path": "Datasets/PDFs/2chapter_software.pdf",
+  "tier": "PDFs",
+  "profiled_at": "2026-12-08T23:37:14.253480",
+  "mode": "fresh",
+  "page_count": 60,
+  "chunk_count": null,
+  "token_count": null,
+  "window_count": null,
+  "time_extraction_s": 14.67,
+  "time_chunking_s": null,
+  "time_tokenize_s": null,
+  "time_embedding_s": null,
+  "time_store_s": null,
+  "time_cache_load_s": null,
+  "time_total_s": 14.914,
+  "error": "TypeError: TextSplitter.create_documents() got an unexpected keyword argument 'add_start_index'"
+}

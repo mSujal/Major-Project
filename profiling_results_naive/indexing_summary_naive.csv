@@ -1,0 +1,2 @@
+pdf,tier,mode,page_count,chunk_count,time_extraction_s,time_chunking_s,time_embedding_s,time_store_s,time_cache_load_s,time_total_s,error
+2chapter_software.pdf,PDFs,fresh,60,,13.489,,,,,13.517,TypeError: TextSplitter.create_documents() got an unexpected keyword argument 'add_start_index'

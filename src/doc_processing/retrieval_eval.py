@@ -49,13 +49,8 @@ def _resolve_dir(path_str: str) -> Path:
 METHODS = ["windowed", "naive", "bm25"]
 
 
-def embed_text(lc: LateChunking, text: str) -> torch.Tensor:
-    """
-    Mean‑pool the last hidden states of a piece of text.
-    The same prefix ('search_query:') is used for all texts to keep the
-    embedding space consistent (the model was trained with that prefix).
-    """
-    prefixed = "search_query: " + text
+def _embed_with_prefix(lc: LateChunking, text: str, prefix: str) -> torch.Tensor:
+    prefixed = prefix + text
     tokens = lc.tokenizer(
         prefixed,
         return_tensors="pt",
@@ -69,12 +64,22 @@ def embed_text(lc: LateChunking, text: str) -> torch.Tensor:
     return outputs.last_hidden_state[0].mean(dim=0)
 
 
+def embed_query(lc: LateChunking, text: str) -> torch.Tensor:
+    """Embed a query with Nomic's 'search_query:' prefix."""
+    return _embed_with_prefix(lc, text, "search_query: ")
+
+
+def embed_document(lc: LateChunking, text: str) -> torch.Tensor:
+    """Embed a document/chunk/reference-answer with Nomic's 'search_document:' prefix."""
+    return _embed_with_prefix(lc, text, "search_document: ")
+
+
 def retrieve_dense(lc: LateChunking, chunks, chunk_pages, chunk_embeddings, query: str, top_k: int):
     """
     Dense retrieval using pre‑computed chunk embeddings.
-    Returns (chunk_text, page_info, similarity_score).
+    Returns (chunk_text, page_info, similarity_score, original_index).
     """
-    query_emb = embed_text(lc, query)
+    query_emb = embed_query(lc, query)
     sims = []
     for i, chunk_emb in enumerate(chunk_embeddings):
         if not isinstance(chunk_emb, torch.Tensor):
@@ -83,8 +88,8 @@ def retrieve_dense(lc: LateChunking, chunks, chunk_pages, chunk_embeddings, quer
         sims.append((score, i))
     sims.sort(reverse=True)
     top = sims[:top_k]
-    # Return only the text, page, and score – we don't need the index any more
-    return [(chunks[i], chunk_pages[i], round(score, 4)) for score, i in top]
+    # Return the text, page, score, AND the original index `i`
+    return [(chunks[i], chunk_pages[i], round(score, 4), i) for score, i in top]
 
 
 def find_pdf(pdf_dir: Path, filename: str):
@@ -98,7 +103,7 @@ def run_eval(method: str, eval_set: list, pdf_dir: Path, lc: LateChunking,
     """
     Evaluate one retrieval method.
     Relevance is determined by cosine similarity between the reference_answer
-    and the retrieved chunk (both embedded in isolation).
+    and the retrieved chunk.
     """
     results = []
     cache = {"pdf_path": None, "chunks": None, "pages": None, "embeddings": None, "bm25": None}
@@ -117,33 +122,21 @@ def run_eval(method: str, eval_set: list, pdf_dir: Path, lc: LateChunking,
 
             if method in ("windowed", "naive"):
                 if not vs.is_indexed(pdf_path):
-                    print(f"    [warn] not indexed in {method} store — skipping doc")
-                    cache["pdf_path"] = pdf_path
-                    cache["chunks"] = []
-                    cache["pages"] = []
-                    cache["embeddings"] = []
-                    cache["bm25"] = None
+                    print(f"    [skip] not indexed in {method} store — skipping doc")
+                    continue
                 else:
-                    chunks, pages = vs.load(pdf_path)
-                    col = vs._get_or_create_collection(pdf_path)
-                    raw = col.get(include=["documents", "metadatas", "embeddings"])
-                    combined = sorted(
-                        zip(raw["metadatas"], raw["documents"], raw["embeddings"]),
-                        key=lambda x: x[0]["chunk_index"],
-                    )
-                    _, _, embeddings = zip(*combined) if combined else ([], [], [])
+                    chunks, pages, embeddings = vs.load_with_embeddings(pdf_path)
                     cache["pdf_path"] = pdf_path
                     cache["chunks"] = chunks
                     cache["pages"] = pages
-                    cache["embeddings"] = list(embeddings)
+                    cache["embeddings"] = embeddings
                     cache["bm25"] = None
                     print(f"    loaded {len(chunks)} chunks + embeddings from {method} store")
 
             elif method == "bm25":
                 if not vs_naive.is_indexed(pdf_path):
-                    print(f"    [warn] not indexed in naive store — BM25 needs it for chunk text — skipping doc")
-                    cache["pdf_path"] = pdf_path
-                    cache["bm25"] = None
+                    print(f"    [skip] not indexed in naive store — BM25 needs it for chunk text — skipping doc")
+                    continue
                 else:
                     chunks, pages = vs_naive.load(pdf_path)
                     cache["pdf_path"] = pdf_path
@@ -169,30 +162,48 @@ def run_eval(method: str, eval_set: list, pdf_dir: Path, lc: LateChunking,
                     scored = []
                 else:
                     bm25_results = cache["bm25"].retrieve(query, top_k)
-                    # BM25 returns (chunk, page, score)
                     scored = [(chunk, page, score) for chunk, page, score in bm25_results]
         except Exception as e:
             print(f"    [ERROR] query id={item['id']}: {type(e).__name__}: {e}")
             traceback.print_exc()
             scored = []
+            
         retrieval_time = round(time.perf_counter() - t0, 3)
 
-        retrieved_chunks = [c for c, _p, _s in scored]
-        retrieved_pages = [p for _c, p, _s in scored]
+        # Unpack based on method
+        if method in ("windowed", "naive"):
+            retrieved_chunks = [c for c, _p, _s, _i in scored]
+            retrieved_pages = [p for _c, p, _s, _i in scored]
+            retrieved_indices = [i for _c, _p, _s, i in scored]
+        else:
+            retrieved_chunks = [c for c, _p, _s in scored]
+            retrieved_pages = [p for _c, p, _s in scored]
+            retrieved_indices = []
 
         # ---- Semantic relevance (FAIR VERSION) ----
-        # ALWAYS embed the reference answer and each chunk in isolation.
-        # This ensures all methods are judged on the same footing.
         if reference_answer and retrieved_chunks:
-            answer_emb = embed_text(lc, reference_answer)
+            answer_emb = embed_document(lc, reference_answer)
             sims = []
-            for chunk in retrieved_chunks:
-                chunk_emb = embed_text(lc, chunk)
-                sim = F.cosine_similarity(answer_emb.unsqueeze(0), chunk_emb.unsqueeze(0)).item()
-                sims.append(sim)
+            
+            if method in ("windowed", "naive"):
+                # FAST PATH: Reuse the embeddings already loaded from Chroma
+                for idx in retrieved_indices:
+                    chunk_emb_raw = cache["embeddings"][idx]
+                    chunk_emb = chunk_emb_raw if isinstance(chunk_emb_raw, torch.Tensor) \
+                                else torch.tensor(chunk_emb_raw, dtype=torch.float32).to(lc.device)
+                    sim = F.cosine_similarity(answer_emb.unsqueeze(0), chunk_emb.unsqueeze(0)).item()
+                    sims.append(sim)
+            else:
+                # BM25 FALLBACK: Must embed fresh
+                for chunk in retrieved_chunks:
+                    chunk_emb = embed_document(lc, chunk)
+                    sim = F.cosine_similarity(answer_emb.unsqueeze(0), chunk_emb.unsqueeze(0)).item()
+                    sims.append(sim)
+                    
             relevant = [sim >= similarity_threshold for sim in sims]
         else:
             relevant = [False] * len(retrieved_chunks)
+            sims = []
 
         # Compute metrics
         rec = 1.0 if any(relevant) else 0.0
@@ -203,7 +214,7 @@ def run_eval(method: str, eval_set: list, pdf_dir: Path, lc: LateChunking,
                 mrr_val = 1.0 / rank
                 break
 
-        # Rank of correct page (location metric, unchanged)
+        # Rank of correct page
         rank = None
         for i, page in enumerate(retrieved_pages, start=1):
             p = page.get("page_start") if isinstance(page, dict) else page
@@ -222,11 +233,20 @@ def run_eval(method: str, eval_set: list, pdf_dir: Path, lc: LateChunking,
             "document": item["document"],
             "query": query,
             "correct_page": correct_page,
-            "similarity_threshold": similarity_threshold,
-            "top_k": top_k,
+            "top_page_start": (
+                (retrieved_pages[0].get("page_start")
+                 if isinstance(retrieved_pages[0], dict) else retrieved_pages[0])
+                if retrieved_pages else None
+            ),
             "retrieved_pages": [
                 (p.get("page_start") if isinstance(p, dict) else p) for p in retrieved_pages
             ],
+            "retrieved_pages_str": "|".join(
+                str(pg.get("page_start") if isinstance(pg, dict) else pg)
+                for pg in retrieved_pages
+            ),
+            "similarity_threshold": similarity_threshold,
+            "top_k": top_k,
             "retrieval_time_s": retrieval_time,
             "recall": rec,
             "precision": prec,
@@ -340,9 +360,9 @@ def main():
         print(f"\n  -> saved {method_out}")
 
     csv_path = out_dir / "retrieval_all_methods.csv"
-    fields = ["method", "id", "document", "query", "correct_page", "top_k",
-              "similarity_threshold", "retrieval_time_s", "recall", "precision", "mrr",
-              "rank_of_correct_page", "avg_similarity"]
+    fields = ["method", "id", "document", "query", "correct_page", "top_page_start", 
+              "retrieved_pages_str", "top_k", "similarity_threshold", "retrieval_time_s", 
+              "recall", "precision", "mrr", "rank_of_correct_page", "avg_similarity"]
     with open(csv_path, "w", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=fields)
         writer.writeheader()
