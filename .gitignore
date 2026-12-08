@@ -26,6 +26,7 @@ test.*
 
 # ChromaDB
 chroma_db/
+storage/
 
 venv/
 mcq_output/
