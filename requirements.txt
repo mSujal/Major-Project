@@ -25,3 +25,6 @@ nltk==3.10.4
 spacy==3.8.18
 
 datasets==5.2.0
+PySide6
+reportlab
+keyring

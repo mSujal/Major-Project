@@ -1,18 +1,23 @@
 """
 Service layer: the ONLY module the GUI calls for anything backend-related.
-
-Everything here is a stub that returns plausible fake data so the interface can be
-run and reviewed on its own. Each function documents what the real implementation
-should do. Set STUB_MODE = False once the real functions are wired in.
+Wired to Extraction, LateChunking, VectorStore, and RAGPipeline.
 """
-import time
-from dataclasses import dataclass, field
+import os
+import sys
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional
 
-STUB_MODE = True
+from dotenv import load_dotenv
 
-# progress(percent: int, message: str) -> None. Raises InterruptedError if cancelled.
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+load_dotenv(PROJECT_ROOT / ".env")
+
+STUB_MODE = False
+
 Progress = Callable[[int, str], None]
 
 # ---------------------------------------------------------------- data models
@@ -21,7 +26,7 @@ Progress = Callable[[int, str], None]
 @dataclass
 class DocInfo:
     path: str
-    name: str                 # display name shown in the sidebar
+    name: str
     pages: int = 0
     chunks: int = 0
 
@@ -36,7 +41,7 @@ class MCQ:
     page_start: Optional[int] = None
     page_end: Optional[int] = None
     source_chunk: str = ""
-    flagged: bool = False     # teacher excluded it; never exported
+    flagged: bool = False
 
 
 @dataclass
@@ -59,7 +64,16 @@ class LLMConfig:
 # ---------------------------------------------------------------- static config
 
 PROVIDERS = {
-    # models are suggestions only; the combo box is editable
+    "Groq": {
+        "models": [
+            "openai/gpt-oss-120b",
+            "llama-3.3-70b-versatile",
+            "openai/gpt-oss-20b",
+        ],
+        "env": "GROQ_API_KEY",
+        "custom_url": False,
+        "hint": "gsk_...",
+    },
     "Anthropic": {
         "models": ["claude-sonnet-5-5", "claude-opus-5-5", "claude-haiku-5-5"],
         "env": "ANTHROPIC_API_KEY",
@@ -89,120 +103,308 @@ PROVIDERS = {
 RETRIEVAL_METHODS = ["Windowed late chunking", "Naive chunking", "BM25"]
 DIFFICULTIES = ["Mixed", "Easy", "Medium", "Hard"]
 
-# ---------------------------------------------------------------- documents
+# ---------------------------------------------------------------- lazy singletons
 
-_REGISTRY: dict = {}
+_VS = None
+_LC = None
+
+
+def _get_vector_store():
+    global _VS
+    if _VS is None:
+        import config
+        from src.doc_processing.vector_store import VectorStore
+
+        persist_dir = str(PROJECT_ROOT / "storage" / "chroma_db")
+        config.PERSIST_DIR = persist_dir
+        _VS = VectorStore(persist_dir=persist_dir)
+    return _VS
+
+
+def _get_late_chunking():
+    global _LC
+    if _LC is None:
+        import config
+        from src.doc_processing.late_chunking import LateChunking
+
+        _LC = LateChunking(model_name=config.MODEL, tokenizer_name=config.TOKENIZER)
+    return _LC
+
+
+def _taxonomy_path() -> str:
+    local_tax = PROJECT_ROOT / "Datasets" / "Jsons" / "datamining.json"
+    if local_tax.exists():
+        return str(local_tax)
+    import config
+    return config.TAXONOMY_PATH
+
+
+# ---------------------------------------------------------------- documents
 
 
 def display_name(path: str, max_len: int = 30) -> str:
-    """
-    How a document is named in the sidebar. Change this one function to change
-    naming everywhere (e.g. strip a prefix, use PDF title metadata, etc.).
-    """
     stem = Path(path).stem.replace("_", " ").replace("-", " ").strip()
     return stem if len(stem) <= max_len else stem[: max_len - 1].rstrip() + "..."
 
 
 def list_documents() -> list:
-    """
-    TODO real: enumerate indexed PDFs. VectorStore keeps one Chroma collection per
-    PDF (name 'pdf-<md5>') whose metadata holds 'source_path'. Iterate
-    vs.client.list_collections(), read metadata['source_path'], and use
-    col.count() for the chunk count.
-    """
-    return list(_REGISTRY.values())
+    vs = _get_vector_store()
+    docs = []
+    for col_info in vs.client.list_collections():
+        col = vs.client.get_collection(name=col_info.name, embedding_function=None)
+        meta = col.metadata or {}
+        src_path = meta.get("source_path")
+        if not src_path:
+            continue
+        chunk_count = col.count()
+        page_count = int(meta.get("page_count", 0))
+        if not page_count and chunk_count > 0:
+            try:
+                sample = col.get(include=["metadatas"])
+                max_p = max(
+                    (m.get("page_end", 0) or 0) for m in (sample.get("metadatas") or [])
+                )
+                page_count = int(max_p)
+            except Exception:
+                page_count = 0
+        docs.append(
+            DocInfo(
+                path=str(src_path),
+                name=display_name(src_path),
+                pages=page_count,
+                chunks=chunk_count,
+            )
+        )
+    return docs
 
 
 def is_indexed(path: str) -> bool:
-    """TODO real: VectorStore.is_indexed(path)."""
-    return str(path) in _REGISTRY
+    if not Path(path).exists():
+        return False
+    return _get_vector_store().is_indexed(str(path))
 
 
 def get_document(path: str) -> Optional[DocInfo]:
-    return _REGISTRY.get(str(path))
+    for d in list_documents():
+        if os.path.normpath(d.path) == os.path.normpath(str(path)):
+            return d
+    return None
 
 
 def index_document(path: str, force: bool, progress: Progress) -> DocInfo:
-    """
-    TODO real: run the existing indexing pipeline, reporting progress per stage:
-      Extraction(path).extract_text()            -> pages
-      LateChunking._chunk / _tokenize_full /
-      _find_token_boundaries / _embed_windowed   -> chunk embeddings
-      VectorStore.store(...)
-    If force: VectorStore.delete(path) first.
-    Load the LateChunking model ONCE for the whole app, not per call.
-    """
-    stages = [
-        (8, "Extracting text"),
-        (30, "Splitting into chunks"),
-        (45, "Tokenizing document"),
-        (90, "Embedding chunks"),
-        (100, "Saving to vector store"),
-    ]
-    for pct, msg in stages:
-        progress(pct, msg)
-        time.sleep(0.45)
-    doc = DocInfo(path=str(path), name=display_name(path), pages=148, chunks=312)
-    _REGISTRY[str(path)] = doc
-    return doc
+    from src.doc_processing.ragpipeline import RAGPipeline
+    from src.doc_processing.text_extraction import Extraction
+
+    pdf_path = str(path)
+    vs = _get_vector_store()
+
+    if force:
+        progress(5, "Clearing existing index")
+        vs.delete(pdf_path)
+
+    if vs.is_indexed(pdf_path) and not force:
+        progress(100, "Already indexed")
+        existing = get_document(pdf_path)
+        if existing:
+            return existing
+
+    progress(10, "Extracting text from PDF")
+    pages = Extraction(pdf_path).extract_text()
+    total_pages = len(pages)
+
+    progress(30, "Filtering noise pages")
+    clean_pages = [(p, t) for p, t in pages if not RAGPipeline._is_noise_chunk(t)]
+
+    progress(45, "Loading embedding model & chunking")
+    lc = _get_late_chunking()
+
+    progress(65, "Generating windowed late-chunk embeddings")
+    chunk_embeddings = lc.run(clean_pages)
+
+    progress(90, "Saving chunks to ChromaDB")
+    vs.store(pdf_path, lc.chunks, chunk_embeddings, lc.chunk_pages)
+
+    try:
+        col = vs._get_or_create_collection(pdf_path)
+        col.modify(
+            metadata={
+                "source_path": pdf_path,
+                "hnsw:space": "cosine",
+                "page_count": total_pages,
+            }
+        )
+    except Exception:
+        pass
+
+    progress(100, "Done")
+    return DocInfo(
+        path=pdf_path,
+        name=display_name(pdf_path),
+        pages=total_pages,
+        chunks=len(lc.chunks),
+    )
 
 
 # ---------------------------------------------------------------- generation
 
-_SAMPLE_OPTIONS = [
-    "It restricts attention to a fixed local window",
-    "It embeds the full text before splitting it into chunks",
-    "It removes stop words before indexing",
-    "It stores one vector per document page",
-    "It replaces the tokenizer with a character model",
-]
+
+def _parse_page_range(source_pages) -> tuple[Optional[int], Optional[int]]:
+    if not source_pages:
+        return None, None
+    nums = []
+    for item in source_pages:
+        cleaned = (
+            str(item)
+            .replace("Pages", "")
+            .replace("Page", "")
+            .replace("[", "")
+            .replace("]", "")
+        )
+        for tok in cleaned.split("-"):
+            tok = tok.strip()
+            if tok.isdigit():
+                nums.append(int(tok))
+    if not nums:
+        return None, None
+    return min(nums), max(nums)
 
 
 def generate_mcqs(doc: DocInfo, opts: GenOptions, llm: LLMConfig, progress: Progress) -> list:
-    """
-    TODO real: call the RAG pipeline (ragpipeline.py) to retrieve passages with
-    opts.retrieval and ask the model in `llm` for opts.n questions. Return MCQ
-    objects including page_start/page_end from the chunk metadata and the
-    source_chunk text.
-    """
-    questions = []
-    diffs = ["Easy", "Medium", "Hard"] if opts.difficulty == "Mixed" else [opts.difficulty]
-    for i in range(opts.n):
-        progress(int((i + 1) / opts.n * 100), f"Generating question {i + 1} of {opts.n}")
-        time.sleep(0.12)
-        opts_list = _SAMPLE_OPTIONS[: opts.n_options]
-        start = 3 + i * 4
-        questions.append(MCQ(
-            question=f"[Sample {i + 1}] Which statement best describes the approach used in section {i + 2} of the document?",
-            options=list(opts_list),
-            answer_index=1 % len(opts_list),
-            explanation="Placeholder explanation. The generator should justify the answer using the retrieved passage.",
-            difficulty=diffs[i % len(diffs)],
-            page_start=start,
-            page_end=start + (1 if i % 3 == 0 else 0),
-            source_chunk="Placeholder source passage. The real pipeline should put the retrieved chunk text here so the "
-                         "reader can verify the answer against the document.",
-        ))
-    return questions
+    import config
+    from src.doc_processing.ragpipeline import RAGPipeline
+
+    api_key = llm.api_key or os.getenv("GROQ_API_KEY", "")
+    if not api_key:
+        raise ValueError(
+            "No API key found. Open Settings (key icon) and choose Groq, or add GROQ_API_KEY to .env."
+        )
+
+    if llm.model and llm.provider == "Groq":
+        config.LLM_MODEL = llm.model
+
+    progress(15, "Loading retrieval model")
+    lc = _get_late_chunking()
+    vs = _get_vector_store()
+
+    progress(30, "Initializing RAG pipeline")
+    rag = RAGPipeline(
+        late_chunking=lc,
+        api_key=api_key,
+        vector_store=vs,
+        taxonomy_path=_taxonomy_path(),
+    )
+
+    query = opts.topic.strip() if opts.topic.strip() else "all_topics"
+    progress(50, f"Retrieving context & generating {opts.n} MCQs")
+
+    raw_response = rag.query_mcq(
+        query=query,
+        pdf_path=doc.path,
+        num_questions=opts.n,
+        save_json=False,
+    )
+
+    if not raw_response:
+        raise RuntimeError(
+            f"No relevant context found in '{doc.name}' for topic '{query}'. "
+            "Try leaving Focus topic empty or entering a keyword from the PDF."
+        )
+
+    progress(85, "Parsing generated MCQs")
+    parsed = rag._parse_mcq_response(raw_response, query, doc.path)
+    raw_questions = parsed.get("questions", [])
+
+    retrieved = rag._retrieve(
+        query if query != "all_topics" else doc.name,
+        doc.path,
+        top_k=max(5, opts.n),
+    )
+
+    mcqs: list[MCQ] = []
+    letters = ["A", "B", "C", "D", "E"]
+    for idx, q in enumerate(raw_questions):
+        opts_dict = q.get("options") or {}
+        ordered_opts = [opts_dict[L] for L in letters if L in opts_dict and opts_dict[L]]
+        if len(ordered_opts) < 2:
+            continue
+
+        ans_letter = (q.get("correct_answer") or "A").strip().upper()
+        ans_idx = letters.index(ans_letter) if ans_letter in letters else 0
+        ans_idx = min(ans_idx, len(ordered_opts) - 1)
+
+        diff = (q.get("difficulty") or "Medium").strip().capitalize()
+        if diff not in ("Easy", "Medium", "Hard"):
+            diff = "Medium"
+        if opts.difficulty != "Mixed" and diff != opts.difficulty:
+            diff = opts.difficulty
+
+        p_start, p_end = _parse_page_range(q.get("source_pages"))
+        chunk_text = ""
+        if retrieved:
+            c_text, c_page, _ = retrieved[idx % len(retrieved)]
+            chunk_text = c_text
+            if p_start is None and isinstance(c_page, dict):
+                p_start = c_page.get("page_start")
+                p_end = c_page.get("page_end")
+
+        mcqs.append(
+            MCQ(
+                question=q.get("question", "").strip(),
+                options=ordered_opts,
+                answer_index=ans_idx,
+                explanation=q.get("explanation", "").strip(),
+                difficulty=diff,
+                page_start=p_start,
+                page_end=p_end,
+                source_chunk=chunk_text,
+            )
+        )
+
+    if not mcqs:
+        raise RuntimeError(
+            "The model returned text, but no valid MCQs could be parsed. Try generating again."
+        )
+
+    progress(100, "Done")
+    return mcqs
 
 
 # ---------------------------------------------------------------- BYOK
 
+
 def test_connection(provider: str, model: str, api_key: str, base_url: str, progress: Progress) -> str:
-    """
-    TODO real: make the cheapest possible request (e.g. 1-token completion) to the
-    provider with these credentials. Return a short success message, or raise an
-    Exception whose message explains the failure (auth, model name, network).
-    """
-    progress(50, "Contacting provider")
-    time.sleep(0.6)
+    progress(30, f"Connecting to {provider}")
     if not api_key:
         raise ValueError("No API key entered.")
-    return f"Connected to {provider} ({model}). [stub]"
+
+    if provider == "Groq":
+        from groq import Groq
+
+        client = Groq(api_key=api_key)
+        client.chat.completions.create(
+            model=model or "openai/gpt-oss-120b",
+            messages=[{"role": "user", "content": "hi"}],
+            max_tokens=1,
+        )
+        progress(100, "Connected")
+        return f"Connected to Groq ({model})."
+
+    if provider == "OpenAI" or provider.startswith("Custom"):
+        from openai import OpenAI
+
+        client = OpenAI(api_key=api_key, base_url=base_url or None)
+        client.chat.completions.create(
+            model=model or "gpt-4o-mini",
+            messages=[{"role": "user", "content": "hi"}],
+            max_tokens=1,
+        )
+        progress(100, "Connected")
+        return f"Connected to {provider} ({model})."
+
+    raise ValueError(f"Select 'Groq' in Settings to use your GROQ_API_KEY.")
 
 
 def format_pages(start, end) -> str:
-    """Same output as LateChunking.format_page_citation, without importing torch."""
     if start is None:
         return ""
     return f"Page {start}" if start == end or end is None else f"Pages {start}-{end}"
