@@ -8,6 +8,7 @@
 
 import pymupdf4llm 
 import pytesseract 
+import fitz
 from pdf2image import convert_from_path
 
 class Extraction:
@@ -36,15 +37,23 @@ class Extraction:
         """
         page_chunks = pymupdf4llm.to_text(self.pdf_path, page_chunks=True, show_progress=True)
 
+        # pymupdf4llm does not expose per-page images in this version, so inspect
+        # the source document directly to distinguish scanned pages from blanks.
+        doc = fitz.open(self.pdf_path)
+
         results = []
         for chunk in page_chunks:
             page_num = chunk["metadata"]["page_number"]
             text = chunk["text"].strip()
 
-            if len(text) < 50: # Fallback to OCR
+            has_images = bool(doc[page_num - 1].get_images())
+            if len(text) < 20 and has_images:   # likely a scanned page
                 text = self._ocr_page(page_num)
+            elif len(text) < 20:
+                print(f"[Extraction] page {page_num} skipped (near-empty, no images)")
 
             if text: # Text is extracted or OCR returned the text 
                 results.append((page_num, text))
         
+        doc.close()
         return results

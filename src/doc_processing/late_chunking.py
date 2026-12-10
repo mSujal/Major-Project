@@ -32,12 +32,27 @@ class LateChunking:
         self.model.eval()
         torch.set_num_threads(os.cpu_count())
 
+        # Monkey-patch: NomicBertModel doesn't have get_extended_attention_mask in transformers >= 4.30
+        # This method is from the base PreTrainedModel/BertPreTrainedModel in older versions
+        if not hasattr(self.model, 'get_extended_attention_mask'):
+            def get_extended_attention_mask(model_self, attention_mask, input_shape, device=None):
+                if device is None:
+                    device = attention_mask.device
+                # attention_mask is a tensor of shape [batch_size, seq_length]
+                # We can provide a self-attention mask of dimensions [batch_size, 1, 1, seq_length]
+                extended_attention_mask = attention_mask[:, None, None, :]
+                extended_attention_mask = extended_attention_mask.to(dtype=next(model_self.parameters()).dtype)
+                extended_attention_mask = (1.0 - extended_attention_mask) * torch.finfo(extended_attention_mask.dtype).min
+                return extended_attention_mask
+            self.model.get_extended_attention_mask = get_extended_attention_mask.__get__(self.model, type(self.model))
+
         self.splitter = RecursiveCharacterTextSplitter.from_huggingface_tokenizer(
             self.tokenizer,
             chunk_size=chunk_size,
             chunk_overlap=chunk_overlap,
             separators=["\n\n", "\n", ". ", " ", ""],
             is_separator_regex=False,
+            add_start_index=False,
         )
 
         self.window_size = window_size
@@ -70,21 +85,24 @@ class LateChunking:
         full_corpus = "".join(corpus_parts)
 
         # Split the ENTIRE corpus at once (allows chunks to cross page boundaries)
-        docs = self.splitter.create_documents([full_corpus], add_start_index=True)
+        docs = self.splitter.create_documents([full_corpus])
 
+        prev_start = -1
+        skipped = 0
         for doc in docs:
-            text = doc.page_content
-            if not text.strip():
+            stripped = doc.page_content.strip()
+            if not stripped:
                 continue
 
-            local_start = doc.metadata.get("start_index")
-            if local_start is None:
+            char_start = full_corpus.find(stripped, prev_start + 1)
+            if char_start == -1:
+                skipped += 1
+                print(f"[LateChunking] WARNING: could not locate chunk in corpus, skipping "
+                      f"(first 60 chars: {stripped[:60]!r})")
                 continue
 
-            stripped = text.strip()
-            leading_ws = len(text) - len(text.lstrip())
-            char_start = local_start + leading_ws
             char_end = char_start + len(stripped)
+            prev_start = char_start
 
             # Map this chunk's char range to the pages it overlaps
             page_start = None
@@ -102,6 +120,9 @@ class LateChunking:
             self.chunks.append(stripped)
             self.chunk_pages.append({"page_start": page_start, "page_end": page_end})
             self.chunk_offsets.append((char_start, char_end))
+
+        if skipped > 0:
+            print(f"[LateChunking] WARNING: skipped {skipped} chunk(s) not found in corpus")
 
         assert len(self.chunks) == len(self.chunk_pages) == len(self.chunk_offsets), (
             f"chunk list length mismatch: chunks={len(self.chunks)}, "
@@ -122,34 +143,31 @@ class LateChunking:
         return encoded["input_ids"], encoded["offset_mapping"]
 
     def _find_token_boundaries(self, corpus, offset_mapping):
-        """Convert chunk char offsets to token offsets using offset_mapping."""
+        """Map each chunk's char span to (tok_start, tok_end) inclusive, as indices into input_ids."""
         offsets = offset_mapping[0].tolist() if offset_mapping.dim() == 3 else offset_mapping.tolist()
-    
-        # offset_mapping is relative to the PREFIXED string; shift into corpus coords.
-        prefix_text = "search_document: "
-        prefix_chars = len(prefix_text)
-        char_starts = [max(0, o[0] - prefix_chars) for o in offsets]
-        char_ends   = [max(0, o[1] - prefix_chars) for o in offsets]
-    
-        prefix_ids = self.tokenizer.encode(prefix_text, add_special_tokens=True)
-        prefix_len = len(prefix_ids)
-    
+        prefix_chars = len("search_document: ")
+
+        # Keep only real corpus tokens: drop special tokens (end <= start) and prefix tokens.
+        tok_idx, char_starts, char_ends = [], [], []
+        for i, (s, e) in enumerate(offsets):
+            if e <= s or e <= prefix_chars:
+                continue
+            tok_idx.append(i)
+            char_starts.append(max(0, s - prefix_chars))
+            char_ends.append(e - prefix_chars)
+
+        n = len(tok_idx)
         token_boundaries = []
-        n_tokens = len(offsets)
-        for idx, (chunk_char_start, chunk_char_end) in enumerate(self.chunk_offsets):
-            tok_start = bisect.bisect_right(char_ends, chunk_char_start)
-            tok_end = bisect.bisect_left(char_starts, chunk_char_end) - 1
-    
-            if tok_start >= n_tokens:
-                tok_start = n_tokens - 1
-            if tok_end < tok_start:
-                tok_end = tok_start
-    
-            if corpus[chunk_char_start:chunk_char_end].strip() != self.chunks[idx].strip():
+        for idx, (cs, ce) in enumerate(self.chunk_offsets):
+            a = bisect.bisect_right(char_ends, cs)         # first token ending after chunk start
+            b = bisect.bisect_left(char_starts, ce) - 1    # last token starting before chunk end
+            a = min(a, n - 1)
+            b = min(max(b, a), n - 1)
+
+            if corpus[cs:ce] != self.chunks[idx]:
                 print(f"[LateChunking] WARNING: char-span mismatch for chunk {idx}")
-    
-            token_boundaries.append((tok_start + prefix_len, tok_end + prefix_len))
-    
+
+            token_boundaries.append((tok_idx[a], tok_idx[b]))   # NO + prefix_len
         return token_boundaries
 
     def _window_starts(self, T):
@@ -161,6 +179,7 @@ class LateChunking:
 
     def _embed_windowed(self, input_ids, token_boundaries):
         """Embed full token sequence in sliding windows, mean-pool per chunk."""
+        input_ids = input_ids.to(self.device)
         T = input_ids.shape[1]
         chunk_embeddings = [None] * len(token_boundaries)
         chunk_best_coverage = [0] * len(token_boundaries)
@@ -205,6 +224,18 @@ class LateChunking:
 
         return chunk_embeddings
 
+    def _verify_boundaries(self, input_ids, token_boundaries, sample=20):
+        import re, random
+        norm = lambda s: re.sub(r"\s+", "", s.lower())
+        idxs = random.sample(range(len(token_boundaries)), min(sample, len(token_boundaries)))
+        bad = 0
+        for ci in idxs:
+            a, b = token_boundaries[ci]
+            decoded = self.tokenizer.decode(input_ids[0, a:b + 1].tolist(), skip_special_tokens=True)
+            if norm(decoded)[:20] != norm(self.chunks[ci])[:20]:
+                bad += 1
+        print(f"[LateChunking] boundary check: {len(idxs) - bad}/{len(idxs)} sampled chunks OK")
+
     def run(self, pages):
         """Full pipeline: chunk -> tokenize -> embed windowed -> pool per chunk."""
         corpus = "\n\n".join(text for _, text in pages)
@@ -221,6 +252,7 @@ class LateChunking:
         )
 
         token_boundaries = self._find_token_boundaries(corpus, offset_mapping)
+        self._verify_boundaries(input_ids, token_boundaries)
 
         input_ids = input_ids.to(self.device)
         self.chunk_embeddings = self._embed_windowed(input_ids, token_boundaries)

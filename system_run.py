@@ -1,112 +1,120 @@
+"""
+system_run.py: index a PDF (late chunking) and generate MCQs from it.
+
+Usage:
+    python system_run.py --pdf /path/to/book.pdf --num 3
+    python system_run.py --pdf book.pdf --num 5 --topic "virtual memory"
+    python system_run.py --pdf book.pdf --num 3 --fresh          # force re-index
+    python system_run.py --pdf book.pdf --qna "What is a page table?"
+"""
 import os
+import sys
+import time
 import argparse
-import config
-from time import time
+import importlib
 from pathlib import Path
-from dotenv import load_dotenv
 
-from src.doc_processing.late_chunking import LateChunking
-from src.doc_processing.ragpipeline import RAGPipeline
+
+def _find_project_root(start: Path) -> Path:
+    for candidate in [start] + list(start.parents):
+        if (candidate / "config.py").exists():
+            return candidate
+    return start
+
+
+PROJECT_ROOT = _find_project_root(Path(__file__).resolve().parent)
+sys.path.insert(0, str(PROJECT_ROOT))
+
+try:
+    from dotenv import load_dotenv
+    load_dotenv(PROJECT_ROOT / ".env")
+except ImportError:
+    pass
+
+import config
 from src.doc_processing.text_extraction import Extraction
+from src.doc_processing.late_chunking import LateChunking
 from src.doc_processing.vector_store import VectorStore
-# NOTE: MCQStore doesn't exist in the codebase yet, so we skip it for now.
-# RAGPipeline already handles mcq_store=None fine (dedup/storage just gets skipped).
-
-load_dotenv(Path(__file__).parent / ".env")
-api_key = os.getenv("GROQ_API_KEY")
-
-PROJECT_ROOT = Path(__file__).parent
-DB_PATH = PROJECT_ROOT / "storage/chroma_db"
 
 
-class Headless:
-    def __init__(self, ragpipeline: RAGPipeline):
-        self.current_pdf = None
-        self.rag_pipeline = ragpipeline
-        self.pages = None
-
-    def load_pdf(self, pdf_path: str):
-        self.current_pdf = pdf_path
-        print(f"[PDF] PDF set to: {pdf_path}")
-
-    def extraction(self):
-        print("\n\n[Extraction] Extraction Started")
-        self.pages = Extraction(self.current_pdf).extract_text()
-        print(f"[Extraction] Extraction Done: {len(self.pages)} pages")
-
-    def index(self):
-        print("\n\n[Index] Indexing started")
-        self.rag_pipeline.index(self.pages, self.current_pdf)
-
-    def generate_mcq(self, pdf_path: str, topic: str = "all_topics", num_questions: int = 5,
-                      save_json: bool = False, output_dir: str = "mcq_output"):
-        label = topic if topic != "all_topics" else "General topics from PDF"
-        print(f"[Generating] {num_questions} MCQs on {label}")
-        result = self.rag_pipeline.query_mcq(
-            query=topic,
-            pdf_path=pdf_path,
-            num_questions=num_questions,
-            save_json=save_json,
-            output_dir=output_dir
-        )
-        print(f"[Generation] Generated {num_questions} MCQs on {label}\n\tStored in {output_dir}")
-        return result
+def _import_ragpipeline():
+    candidates = [
+        "src.doc_processing.ragpipeline",
+        "src.ragpipeline",
+    ]
+    for mod in candidates:
+        try:
+            return importlib.import_module(mod).RAGPipeline
+        except ModuleNotFoundError as e:
+            if e.name and mod.startswith(e.name):
+                continue
+            raise
+    raise ImportError("Could not locate ragpipeline.py; fix `candidates`.")
 
 
-def generate_mcq_from_pdf(
-    pdf_path: str,
-    topic: str = 'all_topics',
-    num_questions: int = 5,
-    save_json: bool = False,
-    output_dir: str = "mcq_output"
-):
+def main():
+    parser = argparse.ArgumentParser(description="Index a PDF and generate MCQs.")
+    parser.add_argument("--pdf", required=True, help="Path to the PDF file")
+    parser.add_argument("--num", type=int, default=3, help="Number of MCQs (default 3)")
+    parser.add_argument("--topic", default="all_topics",
+                        help="Topic query matched against the taxonomy (default: all_topics)")
+    parser.add_argument("--out", default="mcq_output", help="Output dir for MCQ JSON")
+    parser.add_argument("--fresh", action="store_true",
+                        help="Delete the existing index for this PDF and rebuild it")
+    parser.add_argument("--qna", default=None,
+                        help="Also ask a free-text question after indexing")
+    args = parser.parse_args()
+
+    pdf_path = str(Path(args.pdf).expanduser().resolve())
+    if not os.path.isfile(pdf_path):
+        sys.exit(f"PDF not found: {pdf_path}")
+
+    api_key = (
+        os.getenv("GROQ_API_KEY")
+        or getattr(config, "GROQ_API_KEY", None)
+        or getattr(config, "API_KEY", None)
+    )
+    if not api_key:
+        print("[run] WARNING: no GROQ_API_KEY found; MCQ generation will fail.")
+
+    RAGPipeline = _import_ragpipeline()
+    t_all = time.perf_counter()
+
+    print("[run] Loading model and vector store...")
     lc = LateChunking(model_name=config.MODEL, tokenizer_name=config.TOKENIZER)
-    vs = VectorStore()
-    rag = RAGPipeline(
-        late_chunking=lc,
-        api_key=api_key,
-        vector_store=vs,
-    )
+    vs = VectorStore(persist_dir=config.PERSIST_DIR)
+    rag = RAGPipeline(late_chunking=lc, api_key=api_key, vector_store=vs, mcq_store=None)
+    # No MCQStore/get_stored_embeddings class exists in this codebase, so dedup is skipped.
 
-    headless = Headless(ragpipeline=rag)
-    headless.load_pdf(pdf_path=pdf_path)
+    if args.fresh and vs.is_indexed(pdf_path):
+        vs.delete(pdf_path)
 
-    if not vs.is_indexed(pdf_path):
-        headless.extraction()
-        headless.index()
+    if vs.is_indexed(pdf_path):
+        pages = None            # index() loads chunks from the DB, so skip extraction
     else:
-        print(f"[INFO] PDF already indexed: {pdf_path}")
+        print("[run] Extracting text...")
+        pages = Extraction(pdf_path).extract_text()
 
-    results = headless.generate_mcq(
-        topic=topic,
-        pdf_path=pdf_path,
-        num_questions=num_questions,
-        save_json=save_json,
-        output_dir=output_dir
-    )
-    print(results)
-    return results
+    t0 = time.perf_counter()
+    rag.index(pages, pdf_path)
+    print(f"[run] Index ready in {time.perf_counter() - t0:.1f}s")
+
+    print(f"[run] Generating {args.num} MCQs (topic: {args.topic})...")
+    t0 = time.perf_counter()
+    result = rag.query_mcq(args.topic, pdf_path, num_questions=args.num,
+                           save_json=True, output_dir=args.out)
+    print(f"[run] MCQ generation took {time.perf_counter() - t0:.1f}s\n")
+
+    print(result if result else
+          "[run] No MCQs generated (relevance gate or LLM reported insufficient context).")
+
+    if args.qna:
+        print("\n[run] QnA:")
+        answer = rag.query_qna(args.qna, pdf_path)
+        print(answer if answer else "No relevant context found.")
+
+    print(f"\n[run] Done in {time.perf_counter() - t_all:.1f}s")
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Headless MCQ Generator")
-    parser.add_argument("--pdf", required=True, help="Path to PDF file")
-    parser.add_argument("--topic", default="all_topics", help="Topic to generate MCQ about")
-    parser.add_argument("--num", type=int, default=5, help="Number of MCQs to generate. Default 5")
-    parser.add_argument("--save", action="store_true", help="Save output as JSON")
-    parser.add_argument("--output-dir", default="mcq_output", help="Output directory for storing MCQs")
-    args = parser.parse_args()
-
-    if not api_key:
-        raise SystemExit(
-            "[ERROR] GROQ_API_KEY not found. Create a .env file next to this script "
-            "with a line: GROQ_API_KEY=your_key_here"
-        )
-
-    generate_mcq_from_pdf(
-        pdf_path=args.pdf,
-        topic=args.topic,
-        num_questions=args.num,
-        save_json=args.save,
-        output_dir=args.output_dir
-    )
+    main()

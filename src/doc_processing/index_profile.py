@@ -124,7 +124,7 @@ def profile_pdf(pdf_path: str, lc: LateChunking, vs: VectorStore, force_fresh: b
             input_ids, offset_mapping = lc._tokenize_full(corpus)
             result["time_tokenize_s"] = round(time.perf_counter() - t0, 3)
             T = input_ids.shape[1]
-            n_windows = max(1, (T - lc.window_overlap - 1) // lc.window_stride + 1)
+            n_windows = len(lc._window_starts(T))
             result["token_count"] = T
             result["window_count"] = n_windows
             print(f"  [token]   {T} tokens / {n_windows} window(s) in {result['time_tokenize_s']}s")
@@ -132,6 +132,7 @@ def profile_pdf(pdf_path: str, lc: LateChunking, vs: VectorStore, force_fresh: b
             # stage 4: token boundaries + windowed embedding
             t0 = time.perf_counter()
             token_boundaries = lc._find_token_boundaries(corpus, offset_mapping)
+            lc._verify_boundaries(input_ids, token_boundaries)
             embeddings = lc._embed_windowed(input_ids, token_boundaries)
             lc.chunk_embeddings = embeddings
             result["time_embedding_s"] = round(time.perf_counter() - t0, 3)

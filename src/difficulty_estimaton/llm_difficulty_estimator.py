@@ -49,7 +49,7 @@ def solve_with_reasoning(q, client):
 
     Follow these steps:
     1. Restate the question.
-    2. Analyze each option (A-D) – explain why correct or incorrect.
+    2. Analyze each option (A-D) explain why correct or incorrect.
     3. Eliminate incorrect options.
     4. Choose the best answer and explain.
     5. On the last line, output your FINAL ANSWER as a single letter.

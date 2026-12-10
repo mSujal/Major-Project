@@ -1,10 +1,13 @@
 """
 Main RAG pipeline handling retrieval to query
 """
+
+import json
 import os
 import re
-import json
+import random
 from datetime import datetime
+
 import torch
 import torch.nn.functional as F
 from groq import Groq
@@ -153,8 +156,10 @@ class RAGPipeline:
         if threshold is not None and retrieved_chunks:
             best_distance = min(d for _c, _p, d in retrieved_chunks)
             if best_distance >= threshold:
-                print(f"[RAG] Skipping QnA — no relevant chunks found "
-                      f"(best distance {best_distance:.3f} >= threshold {threshold})")
+                print(
+                    f"[RAG] Skipping QnA — no relevant chunks found "
+                    f"(best distance {best_distance:.3f} >= threshold {threshold})"
+                )
                 return None
 
         context = "\n\n".join(
@@ -187,7 +192,9 @@ class RAGPipeline:
 
         return None  # fallback if no match found
 
-    def _filter_low_quality_questions(self, questions: list, allowed_levels: list = None) -> list:
+    def _filter_low_quality_questions(
+        self, questions: list, allowed_levels: list = None
+    ) -> list:
         """
         Filter out low‑quality MCQs:
         - Reject trivial page‑referencing questions.
@@ -207,7 +214,7 @@ class RAGPipeline:
             r"what is the name of",
             r"list of (?:all|the) methods",
             r"recalling the list",
-            r"^what is the primary purpose of$",   # too generic
+            r"^what is the primary purpose of$",  # too generic
             r"\bin the (?:diagram|figure|chart|graph|table)\b",
             r"\baccording to figure\b",
             r"\bfigure\s+\d+(\.\d+)?\b",
@@ -219,31 +226,39 @@ class RAGPipeline:
         for q in questions:
             text = (q.get("question", "") + " " + q.get("explanation", "")).lower()
 
-            # 1. Reject if it matches any noise pattern
+            # Reject if it matches any noise pattern
             if any(re.search(p, text, re.IGNORECASE) for p in reject_patterns):
                 print(f"[Filter] Rejected low‑quality: {q['question'][:50]}...")
                 continue
 
-            # 2. Reject if explanation is too short (less than 10 words) – indicates poor quality
+            # Reject if explanation is too short (less than 10 words) – indicates poor quality
             if len(q.get("explanation", "").split()) < 10:
-                print(f"[Filter] Rejected (explanation too short): {q['question'][:50]}...")
+                print(
+                    f"[Filter] Rejected (explanation too short): {q['question'][:50]}..."
+                )
                 continue
 
-            # 3. Check Bloom's level if allowed_levels is provided
+            # Check Bloom's level if allowed_levels is provided
             if allowed_levels:
                 bloom_level = q.get("bloom_level", "")
                 if bloom_level:
                     if bloom_level not in allowed_levels:
-                        print(f"[Filter] Rejected (wrong Bloom level: {bloom_level}): {q['question'][:50]}...")
+                        print(
+                            f"[Filter] Rejected (wrong Bloom level: {bloom_level}): {q['question'][:50]}..."
+                        )
                         continue
                 else:
-                    # No Bloom tag – treat as invalid
-                    print(f"[Filter] Rejected (missing Bloom tag): {q['question'][:50]}...")
+                    # No Bloom tag : treat as invalid
+                    print(
+                        f"[Filter] Rejected (missing Bloom tag): {q['question'][:50]}..."
+                    )
                     continue
 
-            # 4. Reject questions shorter than 10 words (too vague)
+            # Reject questions shorter than 10 words (too vague)
             if len(q.get("question", "").split()) < 10:
-                print(f"[Filter] Rejected (question too short): {q['question'][:50]}...")
+                print(
+                    f"[Filter] Rejected (question too short): {q['question'][:50]}..."
+                )
                 continue
 
             filtered.append(q)
@@ -251,15 +266,20 @@ class RAGPipeline:
         print(f"[Filter] Kept {len(filtered)} / {len(questions)} questions")
         return filtered
 
-    def query_mcq(self, query, pdf_path, num_questions=5, save_json=False, output_dir="mcq_output"):
+    def query_mcq(
+        self, query, pdf_path, num_questions=5, save_json=False, output_dir="mcq_output"
+    ):
         """
         Generate multiple‑choice questions for a given topic, using taxonomy‑driven prompts.
         """
-        # 1. Map query to taxonomy topic
+        # Map query to taxonomy topic
         topic_key = self._map_topic(query)
         if topic_key is None:
             print(f"[RAG] No taxonomy match for '{query}', using generic fallback")
-            taxonomy_entry = {"levels": ["Remember", "Understand"], "patterns": ["General questions"]}
+            taxonomy_entry = {
+                "levels": ["Remember", "Understand"],
+                "patterns": ["General questions"],
+            }
             subject = "the course"
             retrieval_query = query
         else:
@@ -268,12 +288,12 @@ class RAGPipeline:
             retrieval_query = topic_key.replace("_", " ")
             print(f"[RAG] Mapped query to topic: '{topic_key}'")
 
-        # 2. Retrieve context from vector store using the mapped topic for better results
+        # Retrieve context from vector store using the mapped topic for better results
         mcq_top_k = getattr(config, "MCQ_TOP_K", self.top_k * 2)
         retrieved_chunks = self._retrieve(retrieval_query, pdf_path, top_k=mcq_top_k)
 
-        # 2b. Relevance gate: if nothing retrieved is actually close to the
-        # topic, this PDF likely doesn't cover it — skip before spending an
+        # Relevance gate: if nothing retrieved is actually close to the
+        # topic, this PDF likely doesn't cover it  skip before spending an
         # LLM call on weak/irrelevant context (see handoff doc, item #7).
         relevance_threshold = getattr(config, "MCQ_RELEVANCE_THRESHOLD", None)
         if relevance_threshold is not None and retrieved_chunks:
@@ -294,7 +314,7 @@ class RAGPipeline:
             for chunk, page, _distance in retrieved_chunks
         )
 
-        # 3. Build prompt using the generic prompt builder
+        # Build prompt using the generic prompt builder
         prompt = build_mcq_prompt(
             topic=retrieval_query,
             taxonomy=taxonomy_entry,
@@ -302,30 +322,57 @@ class RAGPipeline:
             num_questions=num_questions,
             subject=subject,
         )
-        # 4. Call LLM
+        # Call LLM
         raw_response = self._query_llm(prompt)
-        # 4b. Second line of defense: the distance gate above is a proxy for
+        # Second line of defense: the distance gate above is a proxy for
         # relevance, but the LLM itself can also judge that the context
         # doesn't sufficiently cover the topic (see prompts.py). Honor that
         # signal too, in case a topic slips past the distance threshold.
         if "NO_SUFFICIENT_CONTEXT" in raw_response:
-            print(f"[RAG] LLM reported insufficient context for topic '{retrieval_query}' — skipping.")
+            print(
+                f"[RAG] LLM reported insufficient context for topic '{retrieval_query}' — skipping."
+            )
             return None
-        # 5. Parse, filter, deduplicate
+        # Parse, filter, deduplicate
         parsed = self._parse_mcq_response(raw_response, retrieval_query, pdf_path)
         # Apply the filter with allowed levels from taxonomy
         allowed = taxonomy_entry.get("levels", None)
-        parsed["questions"] = self._filter_low_quality_questions(parsed["questions"], allowed)
+        parsed["questions"] = self._filter_low_quality_questions(
+            parsed["questions"], allowed
+        )
         unique_qs = self._deduplicate_mcqs(parsed["questions"], pdf_path)
         # Remove embeddings before JSON save
         for q in unique_qs:
             q.pop("embedding", None)
         parsed["questions"] = unique_qs
 
-        if save_json:
-            self._save_mcq_json(parsed, retrieval_query, output_dir)
+        # Report post-shuffling distribution
+        position = [q["correct_answer"] for q in unique_qs]
+        dist = pd.Series(position).value_counts(normalize=True).reindex(["A", "B", "C", "D"], fill_values=0) * 100 
+        print(f"[Shuffle] Answer position distribution: {dist.round(1),to_dict}")
 
-        return raw_response
+    def _shuffle_options(self, question_dict):
+        """Shuffle options A-D and update correct correct answer to new position"""
+        options = question_dict["option"]
+        correct = question_dict["correct_answer"]
+
+        items = [(k, options[k]) for k in "ABCD"]
+        random.shuffle(items)
+
+        correct_text = options[correct]
+        new_correct = None
+        for i, (letter, text) in enumerate(items):
+            if text == correct_text:
+                new_correct = "ABCD"[i]
+                break
+
+        new_option = {
+            letter: text for letter, text in zip("ABCD", [t for _, t in items])
+        }
+
+        question_dict["options"] = new_option
+        question_dict["correct_answer"] = new_correct
+        return question_dict
 
     def _parse_mcq_response(self, response_text, topic, pdf_path):
         """
@@ -351,7 +398,9 @@ class RAGPipeline:
             q = {}
 
             # Question text
-            q_match = re.search(r"(?:\d+\.\s*)?Question:\s*(.+?)(?=\n[A-D][\).])", block, re.DOTALL)
+            q_match = re.search(
+                r"(?:\d+\.\s*)?Question:\s*(.+?)(?=\n[A-D][\).])", block, re.DOTALL
+            )
             q["question"] = q_match.group(1).strip() if q_match else ""
 
             # Options
@@ -368,11 +417,15 @@ class RAGPipeline:
             ans_match = re.search(r"Correct Answer:\s*([A-D])", block)
             q["correct_answer"] = ans_match.group(1).strip() if ans_match else ""
 
+            # Shuffle options 
+            q = self._shuffle_options(q)
+            
             # Explanation, Bloom level, and difficulty
             # Primary: matches the actual prompt format
             # "Explanation: [Bloom: <level> | Difficulty: <Easy/Medium/Hard>] <text>"
             # Bloom level is captured into its own field here (not re-derived
             # from `explanation` later) since the bracket is stripped out below.
+            #
             exp_match = re.search(
                 r"Explanation:\s*\[Bloom:\s*(\w+)\s*\|\s*Difficulty:\s*(Easy|Medium|Hard)\]\s*(.+?)(?=\n(?:\d+\.\s*)?Question:|\Z)",
                 block,
@@ -386,13 +439,19 @@ class RAGPipeline:
                 # fallback: no bracket, or unexpected bracket format —
                 # still try to salvage bare Bloom:/Difficulty: tags from the text
                 exp_fallback = re.search(
-                    r"Explanation:\s*(.+?)(?=\n(?:\d+\.\s*)?Question:|\Z)", block, re.DOTALL
+                    r"Explanation:\s*(.+?)(?=\n(?:\d+\.\s*)?Question:|\Z)",
+                    block,
+                    re.DOTALL,
                 )
                 fallback_text = exp_fallback.group(1).strip() if exp_fallback else ""
-                diff_match = re.search(r"Difficulty:\s*(Easy|Medium|Hard)", fallback_text, re.IGNORECASE)
+                diff_match = re.search(
+                    r"Difficulty:\s*(Easy|Medium|Hard)", fallback_text, re.IGNORECASE
+                )
                 bloom_match = re.search(r"Bloom:\s*(\w+)", fallback_text, re.IGNORECASE)
                 q["difficulty"] = diff_match.group(1).capitalize() if diff_match else ""
-                q["bloom_level"] = bloom_match.group(1).capitalize() if bloom_match else ""
+                q["bloom_level"] = (
+                    bloom_match.group(1).capitalize() if bloom_match else ""
+                )
                 q["explanation"] = fallback_text
 
             # Source pages
@@ -412,19 +471,22 @@ class RAGPipeline:
                 if p not in seen:
                     seen.add(p)
                     q["source_pages"].append(p)
-
+                    
             # Embedding for dedup
             if q["question"]:
                 emb = self._embed_query(q["question"])
                 q["embedding"] = emb.cpu().float().tolist()
                 questions.append(q)
-
+            
+        
         return {
             "topic": topic,
             "generated_at": datetime.now().isoformat(timespec="seconds"),
             "pdf_path": pdf_path,
             "questions": questions,
         }
+
+    
 
     def _deduplicate_mcqs(self, questions, pdf_path, similarity_threshold=0.92):
         """
@@ -436,7 +498,9 @@ class RAGPipeline:
         if not self.mcq_store:
             return questions
 
-        stored_embeddings, stored_fingerprints = self.mcq_store.get_stored_embeddings(pdf_path)
+        stored_embeddings, stored_fingerprints = self.mcq_store.get_stored_embeddings(
+            pdf_path
+        )
 
         stored_tensors = [
             torch.tensor(e, dtype=torch.float32).to(self.lc.device)
@@ -456,13 +520,19 @@ class RAGPipeline:
                 continue
 
             # Stage 2: semantic similarity
-            q_tensor = torch.tensor(q["embedding"], dtype=torch.float32).to(self.lc.device)
+            q_tensor = torch.tensor(q["embedding"], dtype=torch.float32).to(
+                self.lc.device
+            )
             is_duplicate = False
 
             for stored_t in stored_tensors + batch_tensors:
-                score = F.cosine_similarity(q_tensor.unsqueeze(0), stored_t.unsqueeze(0)).item()
+                score = F.cosine_similarity(
+                    q_tensor.unsqueeze(0), stored_t.unsqueeze(0)
+                ).item()
                 if score >= similarity_threshold:
-                    print(f"[Dedup] Skipped (similarity {score:.2f}): {q['question'][:60]}")
+                    print(
+                        f"[Dedup] Skipped (similarity {score:.2f}): {q['question'][:60]}"
+                    )
                     is_duplicate = True
                     break
 

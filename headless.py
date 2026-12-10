@@ -27,7 +27,7 @@ PROJECT_ROOT = Path(__file__).parent.parent
 DB_PATH = PROJECT_ROOT / "chromadb"
 
 class Headless():
-    def __ini__(self, ragpipeline):
+    def __init__(self, ragpipeline):
         self.current_pdf = None 
         self.ragpipeline = ragpipeline
         self.pages = None 

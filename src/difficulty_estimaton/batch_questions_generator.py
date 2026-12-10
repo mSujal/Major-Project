@@ -1,7 +1,7 @@
 """
 Batch MCQ generator for data collection from system.
 
-Usage:
+How to run: 
     # Process all PDFs in a directory
     python -m src.difficulty_estimaton.batch_questions_generator --pdf-dir /path/to/pdfs --output-dir mcq_output
 
