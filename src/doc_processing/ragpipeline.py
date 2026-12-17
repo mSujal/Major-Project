@@ -6,6 +6,8 @@ import json
 import os
 import re
 import random
+import warnings
+from collections import Counter
 from datetime import datetime
 
 import torch
@@ -32,6 +34,9 @@ class RAGPipeline:
         self.mcq_store = mcq_store
         self.chunk_embeddings = None
         self.use_local = False
+
+        # Seeded RNG for reproducible shuffling
+        self._rng = random.Random(getattr(config, "SHUFFLE_SEED", 2026))
 
         # Load taxonomy
         with open(taxonomy_path, "r", encoding="utf-8") as f:
@@ -348,31 +353,113 @@ class RAGPipeline:
 
         # Report post-shuffling distribution
         position = [q["correct_answer"] for q in unique_qs]
-        dist = pd.Series(position).value_counts(normalize=True).reindex(["A", "B", "C", "D"], fill_values=0) * 100 
-        print(f"[Shuffle] Answer position distribution: {dist.round(1),to_dict}")
+        counts = Counter(position)
+        total = len(position) if position else 1
+        print("[Shuffle] Answer position distribution (post-shuffle):")
+        for letter in "ABCD":
+            cnt = counts.get(letter, 0)
+            pct = (cnt / total) * 100
+            print(f"  {letter}: {cnt} ({pct:.1f}%)")
+        
+        # Also report pre-shuffle distribution from original_correct_answer
+        original_position = [q.get("original_correct_answer", q["correct_answer"]) for q in unique_qs]
+        orig_counts = Counter(original_position)
+        print("[Shuffle] Answer position distribution (pre-shuffle / original):")
+        for letter in "ABCD":
+            cnt = orig_counts.get(letter, 0)
+            pct = (cnt / total) * 100
+            print(f"  {letter}: {cnt} ({pct:.1f}%)")
+        
+        if save_json:
+            self._save_mcq_json(parsed, retrieval_query, output_dir)
+        
+        return parsed
 
     def _shuffle_options(self, question_dict):
-        """Shuffle options A-D and update correct correct answer to new position"""
-        options = question_dict["option"]
-        correct = question_dict["correct_answer"]
-
-        items = [(k, options[k]) for k in "ABCD"]
-        random.shuffle(items)
-
-        correct_text = options[correct]
-        new_correct = None
-        for i, (letter, text) in enumerate(items):
-            if text == correct_text:
-                new_correct = "ABCD"[i]
-                break
-
-        new_option = {
-            letter: text for letter, text in zip("ABCD", [t for _, t in items])
-        }
-
-        question_dict["options"] = new_option
+        """Shuffle options A-D and update correct answer to new position.
+        
+        Validates question structure before shuffling. If validation fails,
+        marks question with shuffle_error and returns unmodified.
+        """
+        # Validate required structure
+        options = question_dict.get("options")
+        correct = question_dict.get("correct_answer")
+        
+        if not isinstance(options, dict):
+            question_dict["shuffle_error"] = "options missing or not a dict"
+            warnings.warn(f"[Shuffle] Invalid question (options missing): {question_dict.get('question', '')[:50]}...")
+            return question_dict
+        
+        # Check exactly keys A, B, C, D
+        expected_keys = set("ABCD")
+        actual_keys = set(options.keys())
+        if actual_keys != expected_keys:
+            question_dict["shuffle_error"] = f"options keys must be A,B,C,D; got {sorted(actual_keys)}"
+            warnings.warn(f"[Shuffle] Invalid question (bad option keys): {question_dict.get('question', '')[:50]}...")
+            return question_dict
+        
+        # Check non-empty text for each option
+        for k in "ABCD":
+            if not options[k] or not options[k].strip():
+                question_dict["shuffle_error"] = f"option {k} is empty"
+                warnings.warn(f"[Shuffle] Invalid question (empty option {k}): {question_dict.get('question', '')[:50]}...")
+                return question_dict
+        
+        # Check correct_answer is in ABCD (explicit check, not substring)
+        if correct not in ("A", "B", "C", "D"):
+            question_dict["shuffle_error"] = f"correct_answer must be in ABCD; got {correct!r}"
+            warnings.warn(f"[Shuffle] Invalid question (bad correct_answer): {question_dict.get('question', '')[:50]}...")
+            return question_dict
+        
+        # Check for duplicate option texts
+        texts = [options[k] for k in "ABCD"]
+        if len(set(texts)) != 4:
+            question_dict["shuffle_error"] = "duplicate option texts detected"
+            warnings.warn(f"[Shuffle] Invalid question (duplicate options): {question_dict.get('question', '')[:50]}...")
+            return question_dict
+        
+        # Preserve pre-shuffle data for auditing
+        question_dict["original_options"] = {k: options[k] for k in "ABCD"}
+        question_dict["original_correct_answer"] = correct
+        
+        # Shuffle using indices to avoid text-matching issues
+        order = list(range(4))
+        self._rng.shuffle(order)
+        
+        new_options = {"ABCD"[i]: options["ABCD"[order[i]]] for i in range(4)}
+        # Find new position of the original correct answer
+        original_correct_idx = "ABCD".index(correct)
+        new_correct = "ABCD"[order.index(original_correct_idx)]
+        
+        question_dict["options"] = new_options
         question_dict["correct_answer"] = new_correct
+        
+        # Check explanation for letter references that may now be stale
+        explanation = question_dict.get("explanation", "")
+        if self._explanation_refers_to_letters(explanation):
+            question_dict["explanation_letter_mismatch"] = True
+        
         return question_dict
+    
+    def _explanation_refers_to_letters(self, text):
+        """Check if explanation text refers to option letters (A, B, C, D)."""
+        if not text:
+            return False
+        # Look for patterns like "Option A", "(B)", "C is correct", "answer is D", etc.
+        import re
+        patterns = [
+            r"\bOption\s+[A-D]\b",
+            r"\([A-D]\)",
+            r"\b[A-D]\s+is\s+(?:correct|right|the answer)\b",
+            r"\b[A-D]\s+is\s+the\s+(?:correct|right)\s+answer\b",
+            r"\b(?:answer|correct)\s+is\s+[A-D]\b",
+            r"\bchoose\s+[A-D]\b",
+            r"\bselect\s+[A-D]\b",
+        ]
+        for pat in patterns:
+            if re.search(pat, text, re.IGNORECASE):
+                return True
+        return False
 
     def _parse_mcq_response(self, response_text, topic, pdf_path):
         """

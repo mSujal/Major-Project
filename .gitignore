@@ -6,7 +6,6 @@ __pycache__/
 test/
 **/test/
 Archive/
-sandbox
 
 # temporary test files
 test.*
