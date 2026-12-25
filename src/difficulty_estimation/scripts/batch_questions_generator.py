@@ -3,16 +3,16 @@ Batch MCQ generator for data collection from system.
 
 How to run: 
     # Process all PDFs in a directory
-    python -m src.difficulty_estimaton.batch_questions_generator --pdf-dir /path/to/pdfs --output-dir mcq_output
+    python -m src.difficulty_estimation.scripts.batch_questions_generator --pdf-dir /path/to/pdfs --output-dir mcq_output
 
     # Process a single PDF file
-    python -m src.difficulty_estimaton.batch_questions_generator --pdf-dir /path/to/single.pdf --output-dir mcq_output
+    python -m src.difficulty_estimation.scripts.batch_questions_generator --pdf-dir /path/to/single.pdf --output-dir mcq_output
 
     # Generate questions for a specific topic only
-    python -m src.difficulty_estimaton.batch_questions_generator --pdf-dir /path/to/pdfs --topic cmmi
+    python -m src.difficulty_estimation.scripts.batch_questions_generator --pdf-dir /path/to/pdfs --topic cmmi
 
     # Generate questions for ALL topics (default if no --topic given)
-    python -m src.difficulty_estimaton.batch_questions_generator --pdf-dir /path/to/pdfs
+    python -m src.difficulty_estimation.scripts.batch_questions_generator --pdf-dir /path/to/pdfs
 """
 
 import os

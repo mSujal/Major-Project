@@ -15,9 +15,9 @@ warnings.filterwarnings("ignore")
 
 # Add project root to path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src" / "difficulty_estimaton"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src" / "difficulty_estimation"))
 
-from src.difficulty_estimaton.llm_difficulty_estimator import (
+from src.difficulty_estimation.llm_difficulty_estimator import (
     load_questions_from_files, solve_with_reasoning, normalize, MODEL
 )
 from feature_extraction import extract_features

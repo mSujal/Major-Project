@@ -2,7 +2,7 @@
 """
 Worked example: full LLM-augmented difficulty scoring for the first entry
 in log.txt (SE_003), using the exact pipeline in
-src/difficulty_estimaton/llm_difficulty_estimator.py.
+src/difficulty_estimation/llm_difficulty_estimator.py.
 
 Primary normalization batch: the 50 softengineering questions in
 Datasets/results/weighted/softengineering.json (SE_003 belongs to this batch).
@@ -15,7 +15,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "src" / "difficulty_estimaton"))
+sys.path.insert(0, str(ROOT / "src" / "difficulty_estimation"))
 from feature_extraction import extract_features  # noqa: E402
 
 WEIGHTS = {
