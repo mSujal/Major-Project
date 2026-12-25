@@ -5,6 +5,7 @@ __pycache__/
 **/.*/
 test/
 **/test/
+Archive/
 
 # temporary test files
 test.*
@@ -24,4 +25,12 @@ test.*
 
 # ChromaDB
 chroma_db/
+storage/
 
+venv/
+mcq_output/
+*.pdf
+
+# Mardown files 
+*.md 
+!README.md

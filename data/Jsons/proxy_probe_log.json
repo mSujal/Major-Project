@@ -1,0 +1,111 @@
+{
+  "model": "openai/gpt-oss-20b",
+  "temperature": 0.0,
+  "max_tokens": 1000,
+  "seed": 42,
+  "system_prompt": "You are a diligent student taking a multiple-choice test. Reason aloud step-by-step before giving your final answer. Do not skip reasoning steps.",
+  "source_file": "merged.json",
+  "n_questions": 5,
+  "runs": [
+    {
+      "question_id": "SE_003",
+      "subject": "softengineering",
+      "question": "According to the provided material, why is validation considered essential beyond verification?",
+      "options": {
+        "A": "Because verification cannot be performed without a complete source code.",
+        "B": "Because requirements documents always perfectly reflect user needs.",
+        "C": "Because statements of requirements may not capture the real wishes or needs of customers.",
+        "D": "Because validation eliminates all errors in the software."
+      },
+      "ground_truth_correct_answer": "C",
+      "bloom_level": "Analyze",
+      "prompt": "Question: According to the provided material, why is validation considered essential beyond verification?\nA) Because verification cannot be performed without a complete source code.\nB) Because requirements documents always perfectly reflect user needs.\nC) Because statements of requirements may not capture the real wishes or needs of customers.\nD) Because validation eliminates all errors in the software.\n\nFollow these steps:\n1. Restate the question.\n2. Analyze each option (A-D) explain why correct or incorrect.\n3. Eliminate incorrect options.\n4. Choose the best answer and explain.\n5. On the last line, output your FINAL ANSWER as a single letter.\n\nBegin:\n",
+      "raw_verbatim_response": "**1. Restate the question**  \nThe question asks: *Why is validation considered essential beyond verification, according to the material provided?*  \n\n**2. Analyze each option**  \n\n- **A) Because verification cannot be performed without a complete source code.**  \n  - *Analysis:* Verification is the process of checking that the software conforms to its specifications, which typically involves examining the source code, design documents, and test results. While having complete source code helps, verification can still be performed on partial code, design models, or even through reviews and inspections. This option does not address why validation is needed beyond verification.  \n  - *Conclusion:* Incorrect.  \n\n- **B) Because requirements documents always perfectly reflect user needs.**  \n  - *Analysis:* If requirements documents perfectly reflected user needs, there would be no gap between what is built and what users actually want. In that ideal scenario, verification alone would suffice. The material actually highlights that requirements documents often miss or misinterpret real user wishes.  \n  - *Conclusion:* Incorrect.  \n\n- **C) Because statements of requirements may not capture the real wishes or needs of customers.**  \n  - *Analysis:* Validation checks whether the product actually satisfies the real needs of its users. The material emphasizes that requirements can be incomplete, ambiguous, or out of date, so the product built from those requirements might not meet the customers’ true expectations. Therefore, validation is essential to confirm that the right product is delivered.  \n  - *Conclusion:* Correct.  \n\n- **D) Because validation eliminates all errors in the software.**  \n  - *Analysis:* Validation does not guarantee the absence of errors; it only ensures that the product meets user needs. Errors can still exist after validation.  \n  - *Conclusion:* Incorrect.  \n\n**3. Eliminate incorrect options**  \nOptions A, B, and D are ruled out because they either misstate the role of verification, incorrectly assume perfect requirements, or overstate the power of validation.  \n\n**4. Choose the best answer**  \nThe correct answer is **C**, as it directly reflects the material’s point that validation is needed to bridge the gap between documented requirements and actual customer needs.  \n\n**5. FINAL ANSWER**  \nC",
+      "predicted": "C",
+      "correct": true,
+      "latency_s": 1.32209,
+      "completion_time_s": 0.740082801,
+      "tokens": 689
+    },
+    {
+      "question_id": "AI_029",
+      "subject": "ai",
+      "question": "Transform the first‑order logic sentence ∀x (P(x) ⇒ ∃y Q(x,y)) into an equivalent clause set in CNF (after Skolemization). Which of the following is the correct result?",
+      "options": {
+        "A": "{¬P(x) ∨ Q(x, f(x))}",
+        "B": "{P(x) ∨ ¬Q(x, f(x))}",
+        "C": "{¬P(x) ∨ ∀y Q(x,y)}",
+        "D": "{P(x) ⇒ Q(x, y)}"
+      },
+      "ground_truth_correct_answer": "A",
+      "bloom_level": "Apply",
+      "prompt": "Question: Transform the first‑order logic sentence ∀x (P(x) ⇒ ∃y Q(x,y)) into an equivalent clause set in CNF (after Skolemization). Which of the following is the correct result?\nA) {¬P(x) ∨ Q(x, f(x))}\nB) {P(x) ∨ ¬Q(x, f(x))}\nC) {¬P(x) ∨ ∀y Q(x,y)}\nD) {P(x) ⇒ Q(x, y)}\n\nFollow these steps:\n1. Restate the question.\n2. Analyze each option (A-D) explain why correct or incorrect.\n3. Eliminate incorrect options.\n4. Choose the best answer and explain.\n5. On the last line, output your FINAL ANSWER as a single letter.\n\nBegin:\n",
+      "raw_verbatim_response": "The correct clause set is **A**.",
+      "predicted": "A",
+      "correct": true,
+      "latency_s": 0.79834,
+      "completion_time_s": 0.236086672,
+      "tokens": 220
+    },
+    {
+      "question_id": "AI_007",
+      "subject": "ai",
+      "question": "In the 8‑puzzle example, each move of the blank tile has a cost of 1. If a solution requires 7 moves, what is the total path‑cost of that solution?",
+      "options": {
+        "A": "0",
+        "B": "7",
+        "C": "14",
+        "D": "1"
+      },
+      "ground_truth_correct_answer": "B",
+      "bloom_level": "Apply",
+      "prompt": "Question: In the 8‑puzzle example, each move of the blank tile has a cost of 1. If a solution requires 7 moves, what is the total path‑cost of that solution?\nA) 0\nB) 7\nC) 14\nD) 1\n\nFollow these steps:\n1. Restate the question.\n2. Analyze each option (A-D) explain why correct or incorrect.\n3. Eliminate incorrect options.\n4. Choose the best answer and explain.\n5. On the last line, output your FINAL ANSWER as a single letter.\n\nBegin:\n",
+      "raw_verbatim_response": "The total path‑cost is the sum of the costs of all moves.  \nEach move costs 1, and there are 7 moves, so the cost is 7 × 1 = 7.\n\n**Answer: B**",
+      "predicted": "B",
+      "correct": true,
+      "latency_s": 0.92079,
+      "completion_time_s": 0.18447287,
+      "tokens": 169
+    },
+    {
+      "question_id": "SE_029",
+      "subject": "softengineering",
+      "question": "What is a software inspection and how does it differ from testing in terms of execution requirements?",
+      "options": {
+        "A": "It is a dynamic technique that requires running the software to find defects.",
+        "B": "It is a static technique that does not require executing the software.",
+        "C": "It is a form of debugging performed after testing failures are identified.",
+        "D": "It is an automated tool that generates test cases from source code."
+      },
+      "ground_truth_correct_answer": "B",
+      "bloom_level": "Remember",
+      "prompt": "Question: What is a software inspection and how does it differ from testing in terms of execution requirements?\nA) It is a dynamic technique that requires running the software to find defects.\nB) It is a static technique that does not require executing the software.\nC) It is a form of debugging performed after testing failures are identified.\nD) It is an automated tool that generates test cases from source code.\n\nFollow these steps:\n1. Restate the question.\n2. Analyze each option (A-D) explain why correct or incorrect.\n3. Eliminate incorrect options.\n4. Choose the best answer and explain.\n5. On the last line, output your FINAL ANSWER as a single letter.\n\nBegin:\n",
+      "raw_verbatim_response": "The question asks what a software inspection is and how it differs from testing regarding the need to run the software.\n\n**Analysis of options**\n\n- **A)** *Dynamic technique that requires running the software* – Incorrect. An inspection is a *static* review; it does not involve executing the code.\n- **B)** *Static technique that does not require executing the software* – Correct. Inspections examine artifacts (code, design, documents) without running the program.\n- **C)** *Debugging performed after testing failures* – Incorrect. Debugging is a separate activity that occurs after defects are found, not the definition of an inspection.\n- **D)** *Automated tool that generates test cases from source code* – Incorrect. That describes a test‑generation tool, not an inspection.\n\n**Elimination**\n\nOptions A, C, and D are inconsistent with the definition of a software inspection. Only option B matches.\n\n**Answer**\n\nB\n\n**FINAL ANSWER: B**",
+      "predicted": "B",
+      "correct": true,
+      "latency_s": 0.81987,
+      "completion_time_s": 0.32898615,
+      "tokens": 304
+    },
+    {
+      "question_id": "CN_015",
+      "subject": "computernetworks",
+      "question": "How does the reliable delivery service offered by the transport layer differ from the reliable delivery service of the link layer?",
+      "options": {
+        "A": "Transport‑layer reliability covers delivery from one end system to another, while link‑layer reliability is confined to a single hop.",
+        "B": "Transport‑layer reliability guarantees delivery without any acknowledgments, unlike the link layer.",
+        "C": "Transport‑layer reliability is provided only by UDP, whereas the link layer uses TCP.",
+        "D": "There is no difference; both layers provide identical reliability mechanisms."
+      },
+      "ground_truth_correct_answer": "A",
+      "bloom_level": "Understand",
+      "prompt": "Question: How does the reliable delivery service offered by the transport layer differ from the reliable delivery service of the link layer?\nA) Transport‑layer reliability covers delivery from one end system to another, while link‑layer reliability is confined to a single hop.\nB) Transport‑layer reliability guarantees delivery without any acknowledgments, unlike the link layer.\nC) Transport‑layer reliability is provided only by UDP, whereas the link layer uses TCP.\nD) There is no difference; both layers provide identical reliability mechanisms.\n\nFollow these steps:\n1. Restate the question.\n2. Analyze each option (A-D) explain why correct or incorrect.\n3. Eliminate incorrect options.\n4. Choose the best answer and explain.\n5. On the last line, output your FINAL ANSWER as a single letter.\n\nBegin:\n",
+      "raw_verbatim_response": "The reliable delivery service of the transport layer provides end‑to‑end reliability between two end systems, whereas the link layer’s reliability is limited to a single hop between directly connected nodes.  \n**Answer: A**",
+      "predicted": "A",
+      "correct": true,
+      "latency_s": 0.71681,
+      "completion_time_s": 0.31360968,
+      "tokens": 285
+    }
+  ]
+}
