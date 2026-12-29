@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """
 Run the weaker proxy model (openai/gpt-oss-20b) on 5 random questions
 from merged.json and log the full verbatim reasoning output.
@@ -21,10 +20,11 @@ from dotenv import load_dotenv
 from groq import Groq
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
+DATA_DIR = PROJECT_ROOT / "data"
+JSONS_DIR = DATA_DIR / "Jsons"
+RESULTS_DIR = DATA_DIR / "results"
 load_dotenv(PROJECT_ROOT / ".env")
 api_key = os.getenv("GROQ_API_KEY")
-if not api_key:
-    raise ValueError("GROQ_API_KEY not set")
 
 MODEL = "openai/gpt-oss-20b"
 SEED = 42
@@ -54,8 +54,10 @@ Begin:
 
 
 def main():
+    if not api_key:
+        raise ValueError("GROQ_API_KEY not set")
     # Load merged.json
-    with open(PROJECT_ROOT / "merged.json", "r", encoding="utf-8") as f:
+    with open(JSONS_DIR / "merged.json", "r", encoding="utf-8") as f:
         data = json.load(f)
 
     questions = data["questions"]
@@ -130,13 +132,15 @@ def main():
             }
         )
 
-    out_path = PROJECT_ROOT / "proxy_probe_log.json"
+    out_path = JSONS_DIR / "proxy_probe_log.json"
+    out_path.parent.mkdir(parents=True, exist_ok=True)
     with open(out_path, "w", encoding="utf-8") as f:
         json.dump(log, f, indent=2, ensure_ascii=False)
     print(f"\nFull verbatim log written to: {out_path}")
 
     # Question + options, then raw dump of whatever the model said
-    log_txt = PROJECT_ROOT / "log.txt"
+    RESULTS_DIR.mkdir(parents=True, exist_ok=True)
+    log_txt = RESULTS_DIR / "log.txt"
     blocks = []
     for r in log["runs"]:
         opts = "\n".join(f"{k}) {v}" for k, v in r["options"].items())

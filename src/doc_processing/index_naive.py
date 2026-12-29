@@ -15,7 +15,7 @@ if platform.system() == "Windows":
     os.environ["CUDA_VISIBLE_DEVICES"] = ""
 
 
-def _find_project_root(start: Path) -> Path:
+def _find_project_root(start):
     for candidate in [start] + list(start.parents):
         if (candidate / "config.py").exists():
             return candidate
@@ -39,7 +39,7 @@ from src.doc_processing.vector_store import VectorStore
 NAIVE_PERSIST_DIR = str(Path(config.PERSIST_DIR).parent / "chroma_db_naive")
 
 
-def is_noise_chunk(chunk: str) -> bool:
+def is_noise_chunk(chunk):
     lines = [l.strip() for l in chunk.strip().split("\n") if l.strip()]
     if not lines:
         return True
@@ -49,8 +49,10 @@ def is_noise_chunk(chunk: str) -> bool:
     )
     if toc_lines / len(lines) > 0.3:
         return True
-    if len(chunk.split()) < 30:
-        return True
+    # Original discarded all short slide/sparse pages.
+    # if len(chunk.split()) < 30:
+    #     return True
+    # Preserve short non-empty pages; only empty/TOC-dominated text is noise.
     return False
 
 
@@ -63,7 +65,7 @@ def build_components():
     return lc, vs
 
 
-def embed_chunks_independently(lc: LateChunking, chunks: list, batch_size: int = 32) -> list:
+def embed_chunks_independently(lc, chunks, batch_size = 32):
     """
     Embed chunks independently (no late-chunking window pooling), batched for speed.
     Length-padded mean pool: sum of token vectors divided by non-padding token count.
@@ -93,7 +95,7 @@ def embed_chunks_independently(lc: LateChunking, chunks: list, batch_size: int =
     return embeddings
 
 
-def profile_pdf(pdf_path: str, lc: LateChunking, vs: VectorStore, force_fresh: bool) -> dict:
+def profile_pdf(pdf_path, lc, vs, force_fresh):
     pdf_path = str(pdf_path)
 
     result = {
@@ -178,7 +180,7 @@ def profile_pdf(pdf_path: str, lc: LateChunking, vs: VectorStore, force_fresh: b
     return result
 
 
-def write_csv(summary: list, out_dir: Path):
+def write_csv(summary, out_dir):
     fields = [
         "pdf", "tier", "mode", "page_count", "chunk_count",
         "time_extraction_s", "time_chunking_s", "time_embedding_s",

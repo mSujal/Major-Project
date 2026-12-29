@@ -14,7 +14,7 @@ def _poly(path, pts, close=False):
         path.closeSubpath()
 
 
-def _draw(name, p: QPainter, color: QColor):
+def _draw(name, p, color):
     pth = QPainterPath()
     if name == "open":
         _poly(pth, [(3, 6), (9, 6), (11, 8.5), (21, 8.5), (21, 19), (3, 19)], True)
@@ -67,7 +67,7 @@ def _draw(name, p: QPainter, color: QColor):
     p.drawPath(pth)
 
 
-def make_icon(name: str, color: str, size: int = 18) -> QIcon:
+def make_icon(name, color, size = 18):
     dpr = 2
     pm = QPixmap(size * dpr, size * dpr)
     pm.setDevicePixelRatio(dpr)
@@ -83,7 +83,7 @@ def make_icon(name: str, color: str, size: int = 18) -> QIcon:
     return QIcon(pm)
 
 
-def make_pixmap(name: str, color: str, size: int = 18) -> QPixmap:
+def make_pixmap(name, color, size = 18):
     return make_icon(name, color, size).pixmap(size, size)
 
 
@@ -92,15 +92,15 @@ class IconBinder:
 
     ROLE_KEYS = {"normal": "icon", "muted": "muted", "accent": "accent", "onaccent": "on_accent"}
 
-    def __init__(self, pal: dict):
+    def __init__(self, pal):
         self.pal = pal
         self.items = []  # (widget, name, size, role)
 
-    def bind(self, widget, name: str, size: int = 18, role: str = "normal"):
+    def bind(self, widget, name, size = 18, role = "normal"):
         self.items.append((widget, name, size, role))
         self._apply(widget, name, size, role)
 
-    def set_palette(self, pal: dict):
+    def set_palette(self, pal):
         self.pal = pal
         alive = []
         for w, n, s, r in self.items:

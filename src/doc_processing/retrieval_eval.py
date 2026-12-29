@@ -13,7 +13,7 @@ if platform.system() == "Windows":
     os.environ["CUDA_VISIBLE_DEVICES"] = ""
 
 
-def _find_project_root(start: Path) -> Path:
+def _find_project_root(start):
     for candidate in [start] + list(start.parents):
         if (candidate / "config.py").exists():
             return candidate
@@ -41,7 +41,7 @@ except ImportError:
     from bm25_retriever import BM25Retriever
 
 
-def _resolve_dir(path_str: str) -> Path:
+def _resolve_dir(path_str):
     p = Path(path_str)
     return p if p.is_absolute() else (PROJECT_ROOT / p)
 
@@ -49,7 +49,7 @@ def _resolve_dir(path_str: str) -> Path:
 METHODS = ["windowed", "naive", "bm25"]
 
 
-def _embed_with_prefix(lc: LateChunking, text: str, prefix: str) -> torch.Tensor:
+def _embed_with_prefix(lc, text, prefix):
     prefixed = prefix + text
     tokens = lc.tokenizer(
         prefixed,
@@ -64,17 +64,17 @@ def _embed_with_prefix(lc: LateChunking, text: str, prefix: str) -> torch.Tensor
     return outputs.last_hidden_state[0].mean(dim=0)
 
 
-def embed_query(lc: LateChunking, text: str) -> torch.Tensor:
+def embed_query(lc, text):
     """Embed a query with Nomic's 'search_query:' prefix."""
     return _embed_with_prefix(lc, text, "search_query: ")
 
 
-def embed_document(lc: LateChunking, text: str) -> torch.Tensor:
+def embed_document(lc, text):
     """Embed a document/chunk/reference-answer with Nomic's 'search_document:' prefix."""
     return _embed_with_prefix(lc, text, "search_document: ")
 
 
-def retrieve_dense(lc: LateChunking, chunks, chunk_pages, chunk_embeddings, query: str, top_k: int):
+def retrieve_dense(lc, chunks, chunk_pages, chunk_embeddings, query, top_k):
     """
     Dense retrieval using pre‑computed chunk embeddings.
     Returns (chunk_text, page_info, similarity_score, original_index).
@@ -92,14 +92,14 @@ def retrieve_dense(lc: LateChunking, chunks, chunk_pages, chunk_embeddings, quer
     return [(chunks[i], chunk_pages[i], round(score, 4), i) for score, i in top]
 
 
-def find_pdf(pdf_dir: Path, filename: str):
+def find_pdf(pdf_dir, filename):
     matches = list(pdf_dir.rglob(filename))
     return matches[0] if matches else None
 
 
-def run_eval(method: str, eval_set: list, pdf_dir: Path, lc: LateChunking,
-             vs_windowed: VectorStore, vs_naive: VectorStore, top_k: int,
-             similarity_threshold: float = 0.7):
+def run_eval(method, eval_set, pdf_dir, lc,
+             vs_windowed, vs_naive, top_k,
+             similarity_threshold = 0.7):
     """
     Evaluate one retrieval method.
     Relevance is determined by cosine similarity between the reference_answer

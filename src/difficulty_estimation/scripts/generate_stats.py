@@ -1,8 +1,17 @@
 import pandas as pd
 import numpy as np
+from pathlib import Path
+from sklearn.metrics import confusion_matrix, accuracy_score, cohen_kappa_score
+from scipy.stats import spearmanr
 
-CSV_PATH = '/home/sujal/Programming/MajorProject/evaluation/master_dataset.csv'
-OUTPUT_DIR = '/home/sujal/Programming/MajorProject/evaluation'
+_PROJECT_ROOT = Path(__file__).resolve().parents[3]  # src/difficulty_estimation/scripts/<file>
+DATA_DIR = _PROJECT_ROOT / "data"
+
+# CSV_PATH = '/home/sujal/Programming/MajorProject/evaluation/master_dataset.csv'
+CSV_PATH = DATA_DIR / "clean_dataset" / "master_dataset.csv"
+# OUTPUT_DIR = '/home/sujal/Programming/MajorProject/evaluation'
+OUTPUT_DIR = DATA_DIR / "evaluation"
+OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
 df = pd.read_csv(CSV_PATH)
 

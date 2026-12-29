@@ -14,18 +14,23 @@ Formats: PDF (needs reportlab, only imported when exporting) and JSON (standard 
 import os
 import random
 import re
+import shutil
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from xml.sax.saxutils import escape
 
 import services
+from src.doc_processing.shuffle_utils import POSITION_DEPENDENT
 
-_LOCKED = re.compile(
-    r"\b(all|none|both|neither)\s+of\s+(the\s+)?(above|these|following)\b"
-    r"|\bboth\s+[a-e]\s+and\s+[a-e]\b"
-    r"|^\s*[a-e](\s*(,|and|&)\s*[a-e])+\s*$",
-    re.I,
-)
+_LOCKED = POSITION_DEPENDENT
+# Exporter-local regex; replaced by shared superset in shuffle_utils.
+# _LOCKED = re.compile(
+#     r"\b(all|none|both|neither)\s+of\s+(the\s+)?(above|these|following)\b"
+#     r"|\bboth\s+[a-e]\s+and\s+[a-e]\b"
+#     r"|^\s*[a-e](\s*(,|and|&)\s*[a-e])+\s*$",
+#     re.I,
+# )
 
 
 @dataclass
@@ -41,12 +46,14 @@ class Paper:
     items: list           # list[PaperQuestion]
 
 
-def available(questions) -> list:
+def available(questions):
     return [q for q in questions if not q.flagged]
 
 
-def _arrange(mcq, rng, shuffle) -> PaperQuestion:
+def _arrange(mcq, rng, shuffle):
     opts = list(mcq.options)
+    if len(opts) > 4:
+        raise ValueError(f"Question has more than 4 options: {mcq.question[:60]}")
     if not 0 <= mcq.answer_index < len(opts):
         raise ValueError(f"Question has an invalid answer index: {mcq.question[:60]}")
     order = list(range(len(opts)))
@@ -55,7 +62,7 @@ def _arrange(mcq, rng, shuffle) -> PaperQuestion:
     return PaperQuestion(mcq, [opts[i] for i in order], order.index(mcq.answer_index))
 
 
-def build_papers(questions, per_paper, n_sets=1, shuffle=True, seed=None) -> list:
+def build_papers(questions, per_paper, n_sets=1, shuffle=True, seed=None):
     pool = available(questions)
     if not pool:
         raise ValueError("There are no unflagged questions to export.")
@@ -83,18 +90,63 @@ def build_papers(questions, per_paper, n_sets=1, shuffle=True, seed=None) -> lis
     return papers
 
 
-# ------------------------------------------------------------------ file names
 
-def _safe(text: str) -> str:
+def _safe(text):
     s = re.sub(r"[^\w\- ]", "", text, flags=re.UNICODE).strip().replace(" ", "_")
     return s[:60] or "mcq_paper"
 
 
-def _names(base: str, paper: Paper, ext: str):
+def _names(base, paper, ext):
     tag = f"_Set{paper.label}" if paper.label else ""
     if ext == "json":
         return f"{base}{tag}.json", None
     return f"{base}{tag}_paper.{ext}", f"{base}{tag}_key.{ext}"
+
+
+# Refuse existing files and symlink targets before export.
+def _assert_safe_new_path(path):
+    """Raise if an export target already exists or is a symlink."""
+    if path.is_symlink():
+        raise FileExistsError(
+            f"Refusing to write through a symlink: {path}. Choose another folder or title."
+        )
+    if path.exists():
+        raise FileExistsError(
+            f"Refusing to overwrite existing file: {path}. Choose another folder or title."
+        )
+
+
+# Write to a temp file in target folder, then hard-link to final so existing files/symlinks fail.
+def _write_new_file(final_path, writer):
+    final = Path(final_path)
+    suffix = f".tmp{final.suffix}" if final.suffix else ".tmp"
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{final.name}.", suffix=suffix, dir=str(final.parent)
+    )
+    os.close(fd)
+    tmp = Path(tmp_name)
+    try:
+        writer(tmp)
+        try:
+            os.link(str(tmp), str(final))
+        except FileExistsError:
+            raise FileExistsError(
+                f"Refusing to overwrite existing file or symlink: {final}."
+            ) from None
+        except OSError:
+            # Hard links unsupported: fall back to exclusive-create.
+            try:
+                with open(tmp, "rb") as src, open(final, "xb") as dst:
+                    shutil.copyfileobj(src, dst)
+            except FileExistsError:
+                raise FileExistsError(
+                    f"Refusing to overwrite existing file or symlink: {final}."
+                ) from None
+    finally:
+        try:
+            tmp.unlink()
+        except FileNotFoundError:
+            pass
 
 
 # ------------------------------------------------------------------ JSON
@@ -216,7 +268,7 @@ def _pdf_key(paper, path, title, explanations):
 # ------------------------------------------------------------------ entry point
 
 def export_papers(questions, out_dir, title, instructions, per_paper, n_sets=1, shuffle=True,
-                  fmt="pdf", include_key=True, key_explanations=True, seed=None, progress=None) -> list:
+                  fmt="pdf", include_key=True, key_explanations=True, seed=None, progress=None):
     """Builds the papers and writes them. Returns the list of written file paths.
 
     fmt: "pdf" (paper + optional key per set) or "json" (one file per set; answers,
@@ -234,19 +286,48 @@ def export_papers(questions, out_dir, title, instructions, per_paper, n_sets=1, 
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     base = _safe(title)
+    # Preflight all output paths so a collision cannot leave partial exports.
+    preflight_paths = []
+    for paper in papers:
+        p_name, k_name = _names(base, paper, fmt)
+        preflight_paths.append(out / p_name)
+        if fmt == "pdf" and include_key and k_name:
+            preflight_paths.append(out / k_name)
+    for target in preflight_paths:
+        _assert_safe_new_path(target)
     written = []
     for k, paper in enumerate(papers):
         p_name, k_name = _names(base, paper, fmt)
         label = f"Set {paper.label}" if paper.label else "paper"
         report(10 + int(85 * k / len(papers)), f"Writing {label}")
         if fmt == "json":
-            _json_paper(paper, out / p_name, title, instructions, include_key, key_explanations)
+            # Re-check immediately before writing.
+            _assert_safe_new_path(out / p_name)
+            # _json_paper(paper, out / p_name, title, instructions, include_key, key_explanations)
+            _write_new_file(
+                out / p_name,
+                lambda tmp, p=paper: _json_paper(
+                    p, tmp, title, instructions, include_key, key_explanations
+                ),
+            )
             written.append(out / p_name)
             continue
-        _pdf_paper(paper, out / p_name, title, instructions)
+        # Re-check immediately before writing paper/key.
+        _assert_safe_new_path(out / p_name)
+        if include_key:
+            _assert_safe_new_path(out / k_name)
+        # _pdf_paper(paper, out / p_name, title, instructions)
+        _write_new_file(
+            out / p_name,
+            lambda tmp, p=paper: _pdf_paper(p, tmp, title, instructions),
+        )
         written.append(out / p_name)
         if include_key:
-            _pdf_key(paper, out / k_name, title, key_explanations)
+            # _pdf_key(paper, out / k_name, title, key_explanations)
+            _write_new_file(
+                out / k_name,
+                lambda tmp, p=paper: _pdf_key(p, tmp, title, key_explanations),
+            )
             written.append(out / k_name)
     report(100, "Done")
     return written

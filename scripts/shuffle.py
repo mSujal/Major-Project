@@ -4,21 +4,29 @@ import re
 import sys
 from pathlib import Path
 
-LETTERS = "ABCD"
-# Options that refer to other options or to "all/none" break if reordered
-POSITION_DEPENDENT = re.compile(
-    r"\b(all of the above|none of the above|none of these|both [A-D]\b|neither [A-D]\b|[A-D] and [A-D]\b)",
-    re.IGNORECASE,
+_PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
+
+from src.doc_processing.shuffle_utils import (
+    LETTER_IN_EXPLANATION,
+    POSITION_DEPENDENT,
+    shuffle_questions as _shared_shuffle_questions,
 )
-# Explanations that cite an option letter will be wrong after shuffling
-LETTER_IN_EXPLANATION = re.compile(r"\b[Oo]ption [A-D]\b|\bchoice [A-D]\b")
+
+LETTERS = "ABCD"
 
 
 def is_pinned(q):
-    return any(POSITION_DEPENDENT.search(text) for text in q["options"].values())
+    # return any(POSITION_DEPENDENT.search(text) for text in q["options"].values())
+    return any(POSITION_DEPENDENT.search(str(text)) for text in q["options"].values())
 
 
 def shuffle_questions(questions, seed=42):
+    return _shared_shuffle_questions(questions, seed=seed)
+
+
+def _shuffle_questions_legacy(questions, seed=42):
     rng = random.Random(seed)
     movable = [q for q in questions if not is_pinned(q)]
 

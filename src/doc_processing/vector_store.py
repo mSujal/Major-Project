@@ -22,7 +22,10 @@ class VectorStore:
         Hash the file's binary contents so the same file is recognized
         as already indexed regardless of its path/filename.
         """
-        hasher = hashlib.md5()
+        # Original collision-prone cache key (commented, not deleted).
+        # hasher = hashlib.md5()
+        # Use SHA-256 for content-addressed document cache identity.
+        hasher = hashlib.sha256()
         with open(pdf_path, "rb") as f:
             for block in iter(lambda: f.read(8192), b""):
                 hasher.update(block)
@@ -44,6 +47,16 @@ class VectorStore:
                 embedding_function = None 
         )
 
+    def _get_collection(self, pdf_path):  # read-only lookup for load/query paths
+        name = self._pdf_id(pdf_path)
+        try:
+            col = self.client.get_collection(name=name, embedding_function=None)
+        except Exception as exc:
+            raise ValueError(f"PDF is not indexed: '{pdf_path}'") from exc
+        if col.count() <= 0:
+            raise ValueError(f"PDF is not indexed: '{pdf_path}'")
+        return col
+
     def is_indexed(self, pdf_path):
         """Return true if the pdf has already been embedded adn stored"""
         name = self._pdf_id(pdf_path)
@@ -52,6 +65,30 @@ class VectorStore:
             return False
         col = self.client.get_collection(name=name, embedding_function=None)
         return col.count() > 0
+
+    # Public id + source_path relinking for duplicate/deleted file paths.
+    def document_id(self, pdf_path):
+        """Return the stable content-hash collection id for an existing PDF."""
+        return self._pdf_id(pdf_path)
+
+    def update_source_path(self, pdf_path):
+        """Update an indexed collection's source_path to a valid alias path."""
+        name = self._pdf_id(pdf_path)
+        try:
+            col = self.client.get_collection(name=name, embedding_function=None)
+        except Exception:
+            return
+        meta = dict(col.metadata or {})
+        if meta.get("source_path") == pdf_path:
+            return
+        # Chroma rejects re-setting hnsw:space in modify();
+        # preserve all other metadata and let the existing index keep its metric.
+        # meta["source_path"] = pdf_path
+        # meta.setdefault("hnsw:space", "cosine")
+        # col.modify(metadata=meta)
+        meta["source_path"] = pdf_path
+        meta.pop("hnsw:space", None)
+        col.modify(metadata=meta)
     
 
     def store(self, pdf_path, chunks, embeddings, chunk_pages):
@@ -63,6 +100,16 @@ class VectorStore:
             chunks : chunks from LateChunking.chunks
             embeddings: embeddings from LateChunking.chunk_embeddings
         """
+        # Guard empty/mismatched inputs before Chroma upsert raises ValueError.
+        if not chunks or not embeddings:
+            raise ValueError(
+                f"Cannot store empty document '{pdf_path}': no chunks or embeddings were produced."
+            )
+        if len(chunks) != len(embeddings) or len(chunks) != len(chunk_pages):
+            raise ValueError(
+                f"Cannot store '{pdf_path}': chunks ({len(chunks)}), embeddings "
+                f"({len(embeddings)}), and pages ({len(chunk_pages)}) must have equal length."
+            )
         col = self._get_or_create_collection(pdf_path)
 
         embeddings_list = [e.cpu().float().tolist() for e in embeddings]
@@ -97,7 +144,8 @@ class VectorStore:
 
 
     def load(self, pdf_path):
-        col = self._get_or_create_collection(pdf_path)
+        # col = self._get_or_create_collection(pdf_path)
+        col = self._get_collection(pdf_path)
         result = col.get(include=["documents", "metadatas", "embeddings"])
 
         combined = sorted(
@@ -115,7 +163,8 @@ class VectorStore:
         Same as load(), but also returns embeddings in chunk_index order.
         Returns (chunks, pages, embeddings).
         """
-        col = self._get_or_create_collection(pdf_path)
+        # col = self._get_or_create_collection(pdf_path)
+        col = self._get_collection(pdf_path)
         result = col.get(include=["documents", "metadatas", "embeddings"])
         combined = sorted(
             zip(result["metadatas"], result["documents"], result["embeddings"]),
@@ -140,7 +189,8 @@ class VectorStore:
         Returns:
             list of matching chunk texts
         """
-        col = self._get_or_create_collection(pdf_path)
+        # col = self._get_or_create_collection(pdf_path)
+        col = self._get_collection(pdf_path)
         results = col.query(
                 query_embeddings = [query_embedding],
                 n_results = top_k,

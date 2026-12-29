@@ -4,6 +4,8 @@ Late chunking Implementation
 
 import bisect
 import os
+# Timing guard for embedding work.
+import time
 
 import torch
 from langchain_text_splitters import RecursiveCharacterTextSplitter
@@ -19,18 +21,32 @@ class LateChunking:
         tokenizer_name,
         chunk_size=512,    
         chunk_overlap=100,   
-        window_size=8192,
-        window_overlap=1024,
+        window_size=None,
+        window_overlap=None,
     ):
+        # Original unpinned remote-code loading (commented, not deleted).
+        # self.tokenizer = AutoTokenizer.from_pretrained(
+        #     tokenizer_name, trust_remote_code=True
+        # )
+        # self.model = AutoModel.from_pretrained(model_name, trust_remote_code=True)
+        # Load immutable, pinned revisions and never execute remote repository code.
         self.tokenizer = AutoTokenizer.from_pretrained(
-            tokenizer_name, trust_remote_code=True
+            tokenizer_name,
+            revision=getattr(config, "TOKENIZER_REVISION", None),
+            trust_remote_code=getattr(config, "ALLOW_REMOTE_MODEL_CODE", False),
         )
-        self.model = AutoModel.from_pretrained(model_name, trust_remote_code=True)
+        self.model = AutoModel.from_pretrained(
+            model_name,
+            revision=getattr(config, "MODEL_REVISION", None),
+            trust_remote_code=getattr(config, "ALLOW_REMOTE_MODEL_CODE", False),
+        )
 
         self.device = config.DEVICE
         self.model = self.model.to(self.device)
         self.model.eval()
-        torch.set_num_threads(os.cpu_count())
+        torch.set_num_threads(
+            getattr(config, "TORCH_THREADS", None) or max(1, (os.cpu_count() or 2) // 2)
+        )
 
         # Monkey-patch: NomicBertModel doesn't have get_extended_attention_mask in transformers >= 4.30
         # This method is from the base PreTrainedModel/BertPreTrainedModel in older versions
@@ -55,9 +71,12 @@ class LateChunking:
             add_start_index=False,
         )
 
-        self.window_size = window_size
-        self.window_overlap = window_overlap
-        self.window_stride = window_size - window_overlap
+        on_cuda = str(self.device).startswith("cuda")
+        self.window_size = window_size or getattr(config, "WINDOW_SIZE", None) or (8192 if on_cuda else 2048)
+        self.window_overlap = window_overlap or getattr(config, "WINDOW_OVERLAP", None) or (1024 if on_cuda else 512)
+        if not chunk_size <= self.window_overlap < self.window_size:
+            raise ValueError("Require chunk_size <= window_overlap < window_size")
+        self.window_stride = self.window_size - self.window_overlap
 
         self.chunks = []
         self.chunk_pages = []
@@ -186,33 +205,44 @@ class LateChunking:
 
         starts = self._window_starts(T)
 
-        for win_start in starts:
+        # Bound embedding time for oversized/untrusted documents.
+        budget = getattr(config, "MAX_EMBEDDING_SECONDS", 1800)
+        t_start = time.monotonic()
+        deadline = t_start + budget
+        print(f"[LateChunking] device={self.device}, threads={torch.get_num_threads()}", flush=True)
+
+        for n, win_start in enumerate(starts, 1):
+            # Stop if processing exceeds the configured budget.
+            if time.monotonic() > deadline:
+                raise TimeoutError(
+                    f"Embedding exceeded {budget}s after {n - 1}/{len(starts)} windows. "
+                    "Raise MAX_EMBEDDING_SECONDS or use a GPU."
+                )
             win_end = min(win_start + self.window_size, T)
             win_ids = input_ids[:, win_start:win_end]
             win_mask = torch.ones_like(win_ids)
 
+            print(f"[LateChunking] window {n}/{len(starts)} started", flush=True)
             with torch.inference_mode():
-                outputs = self.model(
-                    input_ids=win_ids,
-                    attention_mask=win_mask,
-                )
-            win_token_embs = outputs.last_hidden_state[0]
+                outputs = self.model(input_ids=win_ids, attention_mask=win_mask)
+                win_token_embs = outputs.last_hidden_state[0]
 
-            for ci, (tok_start, tok_end) in enumerate(token_boundaries):
-                if tok_end < win_start or tok_start >= win_end:
-                    continue
+                for ci, (tok_start, tok_end) in enumerate(token_boundaries):
+                    if tok_end < win_start or tok_start >= win_end:
+                        continue
+                    local_start = max(tok_start, win_start) - win_start
+                    local_end = min(tok_end, win_end - 1) - win_start
+                    coverage = local_end - local_start + 1
+                    if coverage > chunk_best_coverage[ci]:
+                        chunk_embeddings[ci] = (
+                            win_token_embs[local_start : local_end + 1].mean(dim=0).float().cpu()
+                        )
+                        chunk_best_coverage[ci] = coverage
 
-                local_start = max(tok_start, win_start) - win_start
-                local_end = min(tok_end, win_end) - win_start
-
-                if local_start > local_end:
-                    continue
-
-                coverage = local_end - local_start + 1
-                if coverage > chunk_best_coverage[ci]:
-                    chunk_emb = win_token_embs[local_start : local_end + 1].mean(dim=0)
-                    chunk_embeddings[ci] = chunk_emb
-                    chunk_best_coverage[ci] = coverage
+            del outputs, win_token_embs
+            elapsed = time.monotonic() - t_start
+            eta = elapsed / n * (len(starts) - n)
+            print(f"[LateChunking] window {n}/{len(starts)} done, elapsed {elapsed:.0f}s, ETA {eta:.0f}s", flush=True)
 
         hidden = self.model.config.hidden_size
         for ci in range(len(chunk_embeddings)):
@@ -220,7 +250,7 @@ class LateChunking:
                 print(
                     f"[LateChunking] WARNING: chunk {ci} has no embedding — using zeros"
                 )
-                chunk_embeddings[ci] = torch.zeros(hidden, device=self.device)
+                chunk_embeddings[ci] = torch.zeros(hidden, device="cpu")
 
         return chunk_embeddings
 
@@ -238,9 +268,27 @@ class LateChunking:
 
     def run(self, pages):
         """Full pipeline: chunk -> tokenize -> embed windowed -> pool per chunk."""
+        # Reject empty/sparse page input with a clear error instead of empty upsert.
+        pages = [
+            (page_num, text)
+            for page_num, text in (pages or [])
+            if isinstance(text, str) and text.strip()
+        ]
+        if not pages:
+            raise ValueError("No extractable text pages to chunk.")
         corpus = "\n\n".join(text for _, text in pages)
 
+        # Reject unexpectedly large extracted corpora.
+        max_chars = getattr(config, "MAX_CORPUS_CHARS", 5_000_000)
+        if len(corpus) > max_chars:
+            raise ValueError(
+                f"Extracted document is too large ({len(corpus)} chars; limit {max_chars})."
+            )
+
         self._chunk(pages)
+        # Stop before tokenizing/embedding when chunking produced nothing.
+        if not self.chunks:
+            raise ValueError("No chunks were produced from the extracted document.")
         print(f"[LateChunking] {len(self.chunks)} chunks from {len(pages)} pages")
 
         input_ids, offset_mapping = self._tokenize_full(corpus)

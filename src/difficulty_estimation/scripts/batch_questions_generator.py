@@ -18,7 +18,6 @@ How to run:
 import os
 import argparse
 from pathlib import Path
-from typing import List
 from dotenv import load_dotenv, find_dotenv
 
 import config
@@ -33,7 +32,7 @@ API_KEY = os.getenv("GROQ_API_KEY")
 PROJECT_ROOT = Path(__file__).parent
 
 
-def get_pdf_paths(input_path: str) -> List[Path]:
+def get_pdf_paths(input_path):
     """
     Returns a list of PDF Path objects:
     - If input_path is a file: returns that file if it's a PDF.
@@ -57,16 +56,17 @@ def get_pdf_paths(input_path: str) -> List[Path]:
 
 
 def process_pdf(
-    pdf_path: str,
-    rag: RAGPipeline,
-    vs: VectorStore,
-    num_questions: int,
-    output_dir: str,
-    topic: str = None,
+    pdf_path,
+    rag,
+    vs,
+    num_questions,
+    output_dir,
+    topic = None,
 ):
     """
     Process a single PDF: index it (if needed) and generate MCQs.
-    If topic is None, generate for all topics in the taxonomy.
+    # Taxonomy disabled: runs one all-topics pass per PDF.
+    # If topic is None, generate for all topics in the taxonomy.
     """
     print(f"\n{'='*60}\n[PDF] {pdf_path}\n{'='*60}")
 
@@ -81,29 +81,39 @@ def process_pdf(
         print("[Index] Indexing...")
         rag.index(pages, pdf_path)
 
+    # Taxonomy disabled: do not access rag.taxonomy; run one all-topics pass per PDF.
     # Determine which topics to generate for
-    if topic is not None:
-        # Use the specified topic if it exists in taxonomy, else fallback
-        if topic in rag.taxonomy["topics"]:
-            topics_to_generate = [topic]
-        else:
-            print(f"[WARN] Topic '{topic}' not found in taxonomy. Using all topics.")
-            topics_to_generate = list(rag.taxonomy["topics"].keys())
-    else:
-        # Generate for all topics
-        topics_to_generate = list(rag.taxonomy["topics"].keys())
+    # if topic is not None:
+    #     # Use the specified topic if it exists in taxonomy, else fallback
+    #     if topic in rag.taxonomy["topics"]:
+    #         topics_to_generate = [topic]
+    #     else:
+    #         print(f"[WARN] Topic '{topic}' not found in taxonomy. Using all topics.")
+    #         topics_to_generate = list(rag.taxonomy["topics"].keys())
+    # else:
+    #     # Generate for all topics
+    #     topics_to_generate = list(rag.taxonomy["topics"].keys())
+    topics_to_generate = ["all_topics"]
 
-    print(f"[MCQ] Generating {num_questions} questions for {len(topics_to_generate)} topic(s)")
-
-    for topic_name in topics_to_generate:
-        print(f"  → Topic: {topic_name}")
-        rag.query_mcq(
-            query=topic_name,           # ✅ correct keyword
-            pdf_path=pdf_path,
-            num_questions=num_questions,
-            save_json=True,
-            output_dir=output_dir,
-        )
+    # Old per-topic loop replaced by one whole-document pass per PDF.
+    # print(f"[MCQ] Generating {num_questions} questions for {len(topics_to_generate)} topic(s)")
+    # for topic_name in topics_to_generate:
+    #     print(f"  → Topic: {topic_name}")
+    #     rag.query_mcq(
+    #         query=topic_name,           # ✅ correct keyword
+    #         pdf_path=pdf_path,
+    #         num_questions=num_questions,
+    #         save_json=True,
+    #         output_dir=output_dir,
+    #     )
+    print(f"[MCQ] Generating {num_questions} questions for 1 all-topics pass")
+    rag.query_mcq(
+        query="all_topics",
+        pdf_path=pdf_path,
+        num_questions=num_questions,
+        save_json=True,
+        output_dir=output_dir,
+    )
 
     print(f"[DONE] {pdf_path}")
 
@@ -134,6 +144,13 @@ def main():
         default=None,
         help="Specific topic to generate questions for (e.g., 'testing', 'cmmi'). If not given, generates for all topics."
     )
+    # Allow explicit subject taxonomy selection; otherwise infer per PDF.
+    parser.add_argument(
+        "--subject",
+        type=str,
+        default=None,
+        help="Taxonomy subject (e.g. 'Data Mining'); inferred from each PDF name if omitted."
+    )
     args = parser.parse_args()
 
     if not API_KEY:
@@ -152,13 +169,28 @@ def main():
     # Initialize components
     lc = LateChunking(model_name=config.MODEL, tokenizer_name=config.TOKENIZER)
     vs = VectorStore()
-    rag = RAGPipeline(late_chunking=lc, api_key=API_KEY, vector_store=vs)
+    # Build RAGPipeline per PDF with selected/inferred subject taxonomy.
+    # rag = RAGPipeline(late_chunking=lc, api_key=API_KEY, vector_store=vs)
 
     os.makedirs(args.output_dir, exist_ok=True)
 
     succeeded, failed = [], []
     for pdf_path in pdf_files:
         try:
+            # Use explicit --subject or infer from this PDF's filename.
+            # Taxonomy disabled: subject inference and taxonomy path resolution disabled.
+            # subject = args.subject or config.infer_subject(str(pdf_path))
+            # rag = RAGPipeline(
+            #     late_chunking=lc,
+            #     api_key=API_KEY,
+            #     vector_store=vs,
+            #     taxonomy_path=config.taxonomy_path_for(subject or None),
+            # )
+            rag = RAGPipeline(
+                late_chunking=lc,
+                api_key=API_KEY,
+                vector_store=vs,
+            )
             process_pdf(
                 pdf_path=str(pdf_path),
                 rag=rag,

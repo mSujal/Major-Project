@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
 import services
 import theme
 from core import Store, Worker
+from core import retain_worker, running_retained_workers
 import exporter
 from dialogs import ExportDialog, GenerateDialog, IndexDialog, SettingsDialog
 from icons import IconBinder
@@ -224,6 +225,8 @@ class MainWindow(QMainWindow):
         for d in docs:
             item = QListWidgetItem()
             item.setData(Qt.UserRole, d.path)
+            # Store content-hash id alongside path for alias selection.
+            item.setData(Qt.UserRole + 1, d.doc_id)
             w = DocItem(d)
             item.setSizeHint(w.sizeHint())
             self.doc_list.addItem(item)
@@ -232,9 +235,20 @@ class MainWindow(QMainWindow):
         self.doc_list.setVisible(bool(docs))
         self.side_empty.setVisible(not docs)
         self._apply_filter(self.filter.text())
-        target = select or (self.current.path if self.current else None)
+        # Select by stored path or content-hash doc_id for duplicate/moved files.
+        # target = select or (self.current.path if self.current else None)
+        # for i in range(self.doc_list.count()):
+        #     if self.doc_list.item(i).data(Qt.UserRole) == target:
+        #         self.doc_list.setCurrentRow(i)
+        #         return
+        target_doc = services.get_document(select) if select else self.current
+        target_id = target_doc.doc_id if target_doc else ""
+        target_path = target_doc.path if target_doc else None
         for i in range(self.doc_list.count()):
-            if self.doc_list.item(i).data(Qt.UserRole) == target:
+            item = self.doc_list.item(i)
+            if item.data(Qt.UserRole) == target_path or (
+                target_id and item.data(Qt.UserRole + 1) == target_id
+            ):
                 self.doc_list.setCurrentRow(i)
                 return
         if not docs:
@@ -242,9 +256,19 @@ class MainWindow(QMainWindow):
 
     def _apply_filter(self, text):
         t = text.strip().lower()
+        # Fetch documents once per filter pass instead of per row.
+        # for i in range(self.doc_list.count()):
+        #     it = self.doc_list.item(i)
+        #     doc = services.get_document(it.data(Qt.UserRole))
+        #     it.setHidden(bool(t) and (doc is None or t not in doc.name.lower()))
+        docs = services.list_documents()
+        by_path = {d.path: d for d in docs}
+        by_id = {d.doc_id: d for d in docs}
         for i in range(self.doc_list.count()):
             it = self.doc_list.item(i)
-            doc = services.get_document(it.data(Qt.UserRole))
+            doc = by_path.get(it.data(Qt.UserRole)) or by_id.get(
+                it.data(Qt.UserRole + 1)
+            )
             it.setHidden(bool(t) and (doc is None or t not in doc.name.lower()))
 
     def _on_doc_selected(self, item, _prev):
@@ -267,7 +291,22 @@ class MainWindow(QMainWindow):
         if not path:
             return
         if services.is_indexed(path):
-            self.refresh_docs(select=path)
+            # Re-point the content-addressed index at this valid path before selecting it.
+            # self.refresh_docs(select=path)
+            # return
+            # Remember old cache key before relink overwrites source_path.
+            previous_paths = {
+                d.doc_id: d.path for d in services.list_documents()
+            }
+            relinked = services.relink_document(path)
+            # Move cached questions from the old path to the relinked path.
+            if relinked:
+                old_path = previous_paths.get(relinked.doc_id)
+                if old_path and old_path != relinked.path:
+                    cached = self.questions.pop(old_path, None)
+                    if cached is not None:
+                        self.questions[relinked.path] = cached
+            self.refresh_docs(select=relinked.path if relinked else path)
             return
         self._run_index(path, force=False)
 
@@ -303,7 +342,11 @@ class MainWindow(QMainWindow):
             if box.clickedButton() is go:
                 self.open_settings()
             return
-        dlg = GenerateDialog(self.current.name, self)
+        # Infer default subject from the selected PDF path.
+        # dlg = GenerateDialog(self.current.name, self)
+        dlg = GenerateDialog(
+            self.current.name, self, subject=services.infer_subject(self.current.path)
+        )
         if not dlg.exec():
             return
         opts = dlg.values()
@@ -393,14 +436,51 @@ class MainWindow(QMainWindow):
         self.lbl_count.setText(self._count_text())
 
     def about(self):
-        QMessageBox.about(self, "About RAG MCQ Studio",
-                          "RAG MCQ Studio, version 1 (interface only).\n"
-                          "Backend functions are stubs in services.py.")
+        # Old placeholder text (commented, not deleted):
+        # QMessageBox.about(self, "About RAG MCQ Studio",
+        #                   "RAG MCQ Studio, version 1 (interface only).\n"
+        #                   "Backend functions are stubs in services.py.")
+        QMessageBox.about(
+            self,
+            "About RAG MCQ Studio",
+            "RAG MCQ Studio, version 1.\n"
+            "Index PDFs, generate multiple-choice questions, and export them as JSON or PDF.",
+        )
 
     def closeEvent(self, e):
+        # Never destroy a running QThread; detach and defer app exit until finished.
+        workers = []
         if self._worker:
-            self._worker.cancel()
-            self._worker.wait(3000)
+            workers.append(self._worker)
+        for w in self.findChildren(Worker):
+            if w not in workers and w.isRunning():
+                workers.append(w)
+        for w in running_retained_workers():
+            if w not in workers:
+                workers.append(w)
+        for w in workers:
+            w.cancel()
+        for w in workers:
+            w.wait(3000)
+        still_running = [w for w in workers if w.isRunning()]
+        if still_running:
+            for w in still_running:
+                retain_worker(w)
+            self._worker = None
+            app = QApplication.instance()
+            if app is not None:
+                app.setQuitOnLastWindowClosed(False)
+                def _quit_when_done():
+                    if not running_retained_workers():
+                        app.quit()
+                for w in still_running:
+                    # w.finished.connect(app.quit)
+                    w.finished.connect(_quit_when_done)
+                _quit_when_done()  # cover finish during signal setup
+        # Old closeEvent logic (commented, not deleted):
+        # if self._worker:
+        #     self._worker.cancel()
+        #     self._worker.wait(3000)
         super().closeEvent(e)
 
 

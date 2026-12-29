@@ -10,10 +10,11 @@ from PySide6.QtWidgets import (
 import exporter
 import services
 from core import Store, Worker
+from core import retain_worker
 
 
 class IndexDialog(QDialog):
-    def __init__(self, path: str, force: bool, parent=None):
+    def __init__(self, path, force, parent=None):
         super().__init__(parent)
         self.setWindowTitle("Index document")
         self.setModal(True)
@@ -80,11 +81,15 @@ class IndexDialog(QDialog):
         if self.worker.isRunning():
             self.worker.cancel()
             self.worker.wait(3000)
+            if self.worker.isRunning():
+                retain_worker(self.worker)  # disconnect UI and keep alive until finished
         super().reject()
 
 
 class GenerateDialog(QDialog):
-    def __init__(self, doc_name: str, parent=None):
+    # Accept and default a subject for taxonomy selection.
+    # def __init__(self, doc_name: str, parent=None):
+    def __init__(self, doc_name, parent=None, subject = ""):
         super().__init__(parent)
         self.setWindowTitle("Generate questions")
         self.setMinimumWidth(440)
@@ -103,19 +108,39 @@ class GenerateDialog(QDialog):
         self.n.setValue(10)
         self.diff = QComboBox()
         self.diff.addItems(services.DIFFICULTIES)
+        # Let users choose the taxonomy subject; infer from filename by default.
+        self.subject = QComboBox()
+        subjects = services.list_subjects()
+        self.subject.addItems(subjects)
+        inferred = subject or services.infer_subject(doc_name)
+        if inferred in subjects:
+            self.subject.setCurrentText(inferred)
         self.method = QComboBox()
         self.method.addItems(services.RETRIEVAL_METHODS)
         self.n_opts = QSpinBox()
-        self.n_opts.setRange(3, 5)
+        self.n_opts.setRange(3, 4)
         self.n_opts.setValue(4)
         self.topic = QLineEdit()
         self.topic.setPlaceholderText("Optional, e.g. a chapter or concept")
         form.addRow("Number of questions", self.n)
         form.addRow("Options per question", self.n_opts)
         form.addRow("Difficulty", self.diff)
+        # Show subject selector in the form.
+        # Taxonomy disabled: keep Subject widget code but hide/omit it from the form.
+        # form.addRow("Subject", self.subject)
+        self.subject.hide()
         form.addRow("Retrieval method", self.method)
         form.addRow("Focus topic", self.topic)
         lay.addLayout(form)
+
+        # Inform users that document excerpts leave the device.
+        privacy = QLabel(
+            "Privacy note: document excerpts and your focus topic are sent to the "
+            "selected LLM provider. Do not use confidential documents without approval."
+        )
+        privacy.setObjectName("Muted")
+        privacy.setWordWrap(True)
+        lay.addWidget(privacy)
 
         row = QHBoxLayout()
         row.addStretch()
@@ -130,17 +155,22 @@ class GenerateDialog(QDialog):
         lay.addSpacing(4)
         lay.addLayout(row)
 
-    def values(self) -> services.GenOptions:
+    def values(self):
+        # Include the selected subject in options passed to taxonomy loading.
+        # return services.GenOptions(
+        #     n=self.n.value(), difficulty=self.diff.currentText(),
+        #     retrieval=self.method.currentText(), topic=self.topic.text().strip(),
+        #     n_options=self.n_opts.value())
         return services.GenOptions(
             n=self.n.value(), difficulty=self.diff.currentText(),
             retrieval=self.method.currentText(), topic=self.topic.text().strip(),
-            n_options=self.n_opts.value())
+            n_options=self.n_opts.value(), subject=self.subject.currentText().strip())
 
 
 class SettingsDialog(QDialog):
     """BYOK: provider, model, optional endpoint, and API key."""
 
-    def __init__(self, store: Store, parent=None):
+    def __init__(self, store, parent=None):
         super().__init__(parent)
         self.store = store
         self.setWindowTitle("API key and model")
@@ -203,7 +233,8 @@ class SettingsDialog(QDialog):
         lay.addSpacing(4)
         lay.addLayout(row)
 
-        self.provider.setCurrentText(store.get("provider", "Anthropic"))
+        # self.provider.setCurrentText(store.get("provider", "Anthropic"))
+        self.provider.setCurrentText(store.get("provider", "Groq"))
         self.provider.currentTextChanged.connect(self._load_provider)
         self._load_provider(self.provider.currentText())
 
@@ -266,21 +297,38 @@ class SettingsDialog(QDialog):
         self.store.set("provider", name)
         self.store.set("model/" + name, self.model.currentText().strip())
         if services.PROVIDERS[name]["custom_url"]:
-            self.store.set("base_url/" + name, self.base_url.text().strip())
+            # Original unchecked URL store (commented, not deleted).
+            # self.store.set("base_url/" + name, self.base_url.text().strip())
+            # Validate before persisting; show inline error instead of closing.
+            try:
+                safe_base_url = services.validate_base_url(
+                    self.base_url.text().strip(), name
+                )
+            except ValueError as exc:
+                self.result.setObjectName("FeedbackBad")
+                self.result.style().unpolish(self.result)
+                self.result.style().polish(self.result)
+                self.result.setText(str(exc))
+                return
+            self.store.set("base_url/" + name, safe_base_url)
         if self.key.text().strip():
             self.store.set_api_key(name, self.key.text().strip())
         self.accept()
 
     def reject(self):
         if self._test_worker and self._test_worker.isRunning():
+            self._test_worker.cancel()
             self._test_worker.wait(3000)
+            if self._test_worker.isRunning():
+                retain_worker(self._test_worker)  # disconnect UI and keep alive until finished
+                self._test_worker = None
         super().reject()
 
 
 class ExportDialog(QDialog):
     """Choose what to export: PDF papers (optionally several sets) or JSON."""
 
-    def __init__(self, doc_name: str, questions: list, store: Store, parent=None):
+    def __init__(self, doc_name, questions, store, parent=None):
         super().__init__(parent)
         self.store = store
         self.pool = len(exporter.available(questions))
@@ -392,7 +440,7 @@ class ExportDialog(QDialog):
         self.store.set("export_dir", self.folder.text().strip())
         self.accept()
 
-    def values(self) -> dict:
+    def values(self):
         return dict(
             out_dir=self.folder.text().strip(), title=self.title.text().strip() or "MCQ paper",
             instructions=self.instr.text().strip(), per_paper=self.per.value(),

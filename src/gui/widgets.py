@@ -1,4 +1,6 @@
 """Reusable widgets for the main pane and sidebar."""
+# Escape LLM/PDF text used in rich-text tooltips.
+import html
 from PySide6.QtCore import QPoint, Qt, Signal
 from PySide6.QtWidgets import (
     QFrame, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QPushButton,
@@ -45,7 +47,7 @@ class EmptyState(QWidget):
 class DocItem(QWidget):
     """Two-line sidebar entry: display name + meta."""
 
-    def __init__(self, doc: services.DocInfo, parent=None):
+    def __init__(self, doc, parent=None):
         super().__init__(parent)
         self.setAttribute(Qt.WA_TranslucentBackground, True)
         lay = QVBoxLayout(self)
@@ -63,7 +65,7 @@ class DocItem(QWidget):
 class NavItem(QWidget):
     """Entry in the right-hand question navigator."""
 
-    def __init__(self, index: int, mcq: services.MCQ, parent=None):
+    def __init__(self, index, mcq, parent=None):
         super().__init__(parent)
         self.setAttribute(Qt.WA_TranslucentBackground, True)
         lay = QVBoxLayout(self)
@@ -87,7 +89,10 @@ class NavItem(QWidget):
         meta_row.addStretch()
         lay.addWidget(name)
         lay.addLayout(meta_row)
-        self.setToolTip(mcq.question)
+        # Original rich-text-capable tooltip (commented, not deleted).
+        # self.setToolTip(mcq.question)
+        # Escape untrusted question text before setting tooltip.
+        self.setToolTip(html.escape(mcq.question))
 
 
 class OptionRow(QFrame):
@@ -106,6 +111,8 @@ class OptionRow(QFrame):
         lt.setFixedWidth(16)
         tx = QLabel(text)
         tx.setWordWrap(True)
+        # Render untrusted option text as plain text.
+        tx.setTextFormat(Qt.PlainText)
         tx.setTextInteractionFlags(Qt.TextSelectableByMouse)
         lay.addWidget(lt, 0, Qt.AlignTop)
         lay.addWidget(tx, 1)
@@ -119,7 +126,7 @@ class QuestionCard(QFrame):
     """One generated question with its answer, explanation and source."""
     flag_toggled = Signal(bool)
 
-    def __init__(self, index: int, mcq: services.MCQ, parent=None):
+    def __init__(self, index, mcq, parent=None):
         super().__init__(parent)
         self.setObjectName("Card")
         self.setAttribute(Qt.WA_StyledBackground, True)
@@ -156,6 +163,8 @@ class QuestionCard(QFrame):
         q = QLabel(mcq.question)
         q.setObjectName("QText")
         q.setWordWrap(True)
+        # Render untrusted question text as plain text.
+        q.setTextFormat(Qt.PlainText)
         q.setTextInteractionFlags(Qt.TextSelectableByMouse)
         lay.addWidget(q)
 
@@ -173,6 +182,8 @@ class QuestionCard(QFrame):
                 head_l.setObjectName("SectionLabel")
                 body = QLabel(mcq.explanation)
                 body.setWordWrap(True)
+                # Render untrusted explanation as plain text.
+                body.setTextFormat(Qt.PlainText)
                 body.setTextInteractionFlags(Qt.TextSelectableByMouse)
                 rl.addWidget(head_l)
                 rl.addWidget(body)
@@ -184,6 +195,8 @@ class QuestionCard(QFrame):
                 self.source = QLabel(mcq.source_chunk)
                 self.source.setObjectName("Source")
                 self.source.setWordWrap(True)
+                # Render untrusted source passage as plain text.
+                self.source.setTextFormat(Qt.PlainText)
                 self.source.setTextInteractionFlags(Qt.TextSelectableByMouse)
                 self.source.hide()
                 rl.addWidget(self.btn_source, 0, Qt.AlignLeft)
@@ -230,6 +243,10 @@ class QuizView(QWidget):
         self.sub.setObjectName("Muted")
         left.addWidget(title)
         left.addWidget(self.sub)
+        # Remind users that generated content is untrusted until reviewed.
+        self.review_note = QLabel("AI-generated — review before use")
+        self.review_note.setObjectName("Muted")
+        left.addWidget(self.review_note)
         bl.addLayout(left)
         bl.addStretch()
         self.btn_export = QPushButton("Export")
@@ -343,10 +360,10 @@ class QuizView(QWidget):
             self.nav_list.blockSignals(False)
             self.nav_list.scrollToItem(self.nav_list.item(current))
 
-    def flagged_count(self) -> int:
+    def flagged_count(self):
         return sum(1 for c in self.cards if c.mcq.flagged)
 
-    def set_busy(self, busy: bool):
+    def set_busy(self, busy):
         self.btn_generate.setEnabled(not busy)
         self.btn_export.setEnabled(not busy and bool(self.cards))
 

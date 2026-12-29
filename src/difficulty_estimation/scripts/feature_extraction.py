@@ -6,37 +6,104 @@ try:
 except ImportError:
     textstat = None
 
-try:
-    import nltk
-    from nltk.tokenize import word_tokenize, sent_tokenize
-    from nltk.corpus import stopwords
-    for resource in ['punkt', 'punkt_tab', 'stopwords']:
+_NLTK = None
+STOPWORDS = set()
+word_tokenize = None
+sent_tokenize = None
+
+
+def _get_nltk():
+    """Lazily import NLTK and download missing tokenizer/stopword data."""
+    global _NLTK, STOPWORDS, word_tokenize, sent_tokenize
+    if _NLTK is not None:
+        return _NLTK
+    try:
+        import nltk
+        from nltk.tokenize import word_tokenize as _wt, sent_tokenize as _st
+        from nltk.corpus import stopwords
+        for resource in ['punkt', 'punkt_tab', 'stopwords']:
+            try:
+                nltk.data.find(f'tokenizers/{resource}')
+            except LookupError:
+                nltk.download(resource, quiet=True)
+        word_tokenize = _wt
+        sent_tokenize = _st
+        STOPWORDS = set(stopwords.words('english'))
+        _NLTK = True
+    except (ImportError, LookupError, OSError) as e:
+        _NLTK = False
+        STOPWORDS = set()
+        print(f"Warning: NLTK not fully available: {e}")
+    return _NLTK
+
+# Import-time NLTK download/setup (moved into _get_nltk() above).
+# try:
+#     import nltk
+#     from nltk.tokenize import word_tokenize, sent_tokenize
+#     from nltk.corpus import stopwords
+#     for resource in ['punkt', 'punkt_tab', 'stopwords']:
+#         try:
+#             nltk.data.find(f'tokenizers/{resource}')
+#         except LookupError:
+#             nltk.download(resource, quiet=True)
+#     _NLTK = True
+#     STOPWORDS = set(stopwords.words('english'))
+# except (ImportError, LookupError) as e:
+#     _NLTK = False
+#     STOPWORDS = set()
+#     print(f"Warning: NLTK not fully available: {e}")
+
+_NLP = None
+_SPACY = None
+_EMB = None
+_EMBED = None
+
+
+def _get_nlp():
+    """Lazily load the spaCy model once; warn once on failure."""
+    global _NLP, _SPACY
+    if _SPACY is None:
         try:
-            nltk.data.find(f'tokenizers/{resource}')
-        except LookupError:
-            nltk.download(resource, quiet=True)
-    _NLTK = True
-    STOPWORDS = set(stopwords.words('english'))
-except (ImportError, LookupError) as e:
-    _NLTK = False
-    STOPWORDS = set()
-    print(f"Warning: NLTK not fully available: {e}")
+            import spacy
+            _NLP = spacy.load("en_core_web_sm")
+            _SPACY = True
+        except (ImportError, OSError) as e:
+            _SPACY = False
+            _NLP = None
+            print(f"Warning: spaCy model not available: {e}")
+    return _NLP if _SPACY else None
 
-try:
-    import spacy
-    nlp = spacy.load("en_core_web_sm")
-    _SPACY = True
-except (ImportError, OSError):
-    _SPACY = False
-    nlp = None
 
-try:
-    from sentence_transformers import SentenceTransformer
-    embed_model = SentenceTransformer('all-MiniLM-L6-v2')
-    _EMBED = True
-except ImportError:
-    _EMBED = False
-    embed_model = None
+def _get_emb():
+    """Lazily load the sentence-transformers model once; warn once on failure."""
+    global _EMB, _EMBED
+    if _EMBED is None:
+        try:
+            from sentence_transformers import SentenceTransformer
+            _EMB = SentenceTransformer('all-MiniLM-L6-v2')
+            _EMBED = True
+        except Exception as e:
+            _EMBED = False
+            _EMB = None
+            print(f"Warning: sentence-transformers model not available: {e}")
+    return _EMB if _EMBED else None
+
+# Import-time spaCy/MiniLM loading (moved into lazy helpers above).
+# try:
+#     import spacy
+#     nlp = spacy.load("en_core_web_sm")
+#     _SPACY = True
+# except (ImportError, OSError):
+#     _SPACY = False
+#     nlp = None
+#
+# try:
+#     from sentence_transformers import SentenceTransformer
+#     embed_model = SentenceTransformer('all-MiniLM-L6-v2')
+#     _EMBED = True
+# except ImportError:
+#     _EMBED = False
+#     embed_model = None
 
 
 def extract_features(q):
@@ -62,7 +129,8 @@ def extract_features(q):
             features[f] = 0.0
 
     # Tokenization
-    if _NLTK:
+    nltk_ok = _get_nltk()
+    if nltk_ok:
         stem_words = word_tokenize(stem)
         correct_words = word_tokenize(correct_text)
         distractor_words = [word_tokenize(d) for d in distractors]
@@ -77,7 +145,7 @@ def extract_features(q):
     features["correct_word_count"] = len(correct_words)
     features["avg_distractor_word_count"] = np.mean([len(w) for w in distractor_words]) if distractors else 0.0
 
-    if _NLTK:
+    if nltk_ok:
         features["stem_sentence_count"] = len(sent_tokenize(stem))
         features["correct_sentence_count"] = len(sent_tokenize(correct_text))
         features["avg_distractor_sentence_count"] = np.mean([len(sent_tokenize(d)) for d in distractors]) if distractors else 0.0
@@ -92,8 +160,9 @@ def extract_features(q):
     features["stem_to_option_ratio"] = len(stem_words) / max(avg_option_len, 1.0)
 
     # Syntactic
-    if _SPACY and nlp:
-        doc = nlp(stem)
+    nlp_model = _get_nlp()
+    if nlp_model is not None:
+        doc = nlp_model(stem)
         def max_depth(token):
             if not list(token.children):
                 return 1
@@ -148,9 +217,10 @@ def extract_features(q):
     features["quantitative_flag"] = int(any(c.isdigit() for c in full_text) or any(c in "+-*/=" for c in full_text))
 
     # Embedding similarity
-    if _EMBED and embed_model and correct_text and distractors:
-        emb_correct = embed_model.encode(correct_text)
-        emb_distractors = embed_model.encode(distractors)
+    emb_model = _get_emb()
+    if emb_model is not None and correct_text and distractors:
+        emb_correct = emb_model.encode(correct_text)
+        emb_distractors = emb_model.encode(distractors)
         similarities = [np.dot(emb_correct, emb_d) / (np.linalg.norm(emb_correct) * np.linalg.norm(emb_d))
                         for emb_d in emb_distractors]
         features["max_distractor_similarity"] = max(similarities) if similarities else 0.0

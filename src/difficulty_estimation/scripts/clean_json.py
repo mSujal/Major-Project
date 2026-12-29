@@ -1,6 +1,12 @@
 import json
 import re
 import pandas as pd
+from pathlib import Path
+
+_PROJECT_ROOT = Path(__file__).resolve().parents[3]  # src/difficulty_estimation/scripts/<file>
+DATA_DIR = _PROJECT_ROOT / "data"
+JSONS_DIR = DATA_DIR / "Jsons"
+CLEAN_DIR = DATA_DIR / "clean_dataset"
 
 def normalize(s):
     """Normalize question text for matching."""
@@ -17,7 +23,8 @@ def normalize(s):
     return s
 
 # ---------- Load master ----------
-master = pd.read_csv('master_dataset.csv', encoding='utf-8-sig')
+# master = pd.read_csv('master_dataset.csv', encoding='utf-8-sig')
+master = pd.read_csv(CLEAN_DIR / 'master_dataset.csv', encoding='utf-8-sig')
 master_lookup = {}
 for _, row in master.iterrows():
     master_lookup[normalize(row['question'])] = row
@@ -40,7 +47,8 @@ expected_counts = {
 
 # ---------- Process each subject ----------
 for subject, (json_path, prefix) in subjects.items():
-    with open(json_path, 'r', encoding='utf-8') as f:
+    # with open(json_path, 'r', encoding='utf-8') as f:
+    with open(JSONS_DIR / json_path, 'r', encoding='utf-8') as f:
         data = json.load(f)
 
     seen = set()
@@ -90,7 +98,9 @@ for subject, (json_path, prefix) in subjects.items():
         "questions": cleaned,
     }
 
-    out_path = f"{subject}_cleaned.json"
+    CLEAN_DIR.mkdir(parents=True, exist_ok=True)
+    # out_path = f"{subject}_cleaned.json"
+    out_path = CLEAN_DIR / f"{subject}_cleaned.json"
     with open(out_path, 'w', encoding='utf-8') as f:
         json.dump(output, f, indent=2, ensure_ascii=False)
 

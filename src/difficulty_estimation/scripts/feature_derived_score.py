@@ -2,8 +2,13 @@ import pandas as pd
 import numpy as np
 from sklearn.metrics import confusion_matrix, accuracy_score, cohen_kappa_score
 from scipy.stats import spearmanr
+from pathlib import Path
 
-df = pd.read_csv('/home/sujal/Programming/MajorProject/evaluation/master_dataset.csv')
+_PROJECT_ROOT = Path(__file__).resolve().parents[3]  # src/difficulty_estimation/scripts/<file>
+DATA_DIR = _PROJECT_ROOT / "data"
+
+# df = pd.read_csv('/home/sujal/Programming/MajorProject/evaluation/master_dataset.csv')
+df = pd.read_csv(DATA_DIR / "clean_dataset" / "master_dataset.csv")
 
 required = ['subject', 'self_reported_difficulty', 'feature_derived_difficulty']
 for col in required:

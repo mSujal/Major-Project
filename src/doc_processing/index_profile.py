@@ -17,7 +17,7 @@ if platform.system() == "Windows":
 # script run correctly whether it's placed at project root or nested
 # under src/doc_processing/ (or anywhere else), and regardless of the
 # caller's current working directory.
-def _find_project_root(start: Path) -> Path:
+def _find_project_root(start):
     for candidate in [start] + list(start.parents):
         if (candidate / "config.py").exists():
             return candidate
@@ -47,7 +47,7 @@ def build_components():
     return lc, vs
 
 
-def profile_pdf(pdf_path: str, lc: LateChunking, vs: VectorStore, force_fresh: bool) -> dict:
+def profile_pdf(pdf_path, lc, vs, force_fresh):
     pdf_path = str(pdf_path)
 
     result = {
@@ -154,7 +154,7 @@ def profile_pdf(pdf_path: str, lc: LateChunking, vs: VectorStore, force_fresh: b
     return result
 
 
-def write_csv(summary: list, out_dir: Path):
+def write_csv(summary, out_dir):
     """Flat CSV for direct import into the paper's indexing table."""
     fields = [
         "pdf", "tier", "mode", "page_count", "chunk_count", "token_count", "window_count",

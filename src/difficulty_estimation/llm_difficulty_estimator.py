@@ -3,20 +3,40 @@ import os
 import time
 import json
 import argparse
-from groq import Groq
+import sys
+# from groq import Groq
 import numpy as np
 from collections import defaultdict, Counter
 from dotenv import load_dotenv
 from pathlib import Path
 
+# feature_extraction lives in src/difficulty_estimation/scripts/
+_FEATURE_SCRIPTS_DIR = Path(__file__).resolve().parent / "scripts"
+if str(_FEATURE_SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(_FEATURE_SCRIPTS_DIR))
 from feature_extraction import extract_features
 
 load_dotenv(Path(__file__).resolve().parents[2] / ".env")
-api_key = os.getenv("GROQ_API_KEY")
-if not api_key:
-    raise ValueError("GROQ_API_KEY not set")
+# Module-level key requirement; client/key are now resolved lazily on first LLM use.
+# api_key = os.getenv("GROQ_API_KEY")
+# if not api_key:
+#     raise ValueError("GROQ_API_KEY not set")
 
 MODEL = "openai/gpt-oss-20b"
+
+_CLIENT = None
+
+
+def _get_client():
+    """Lazily create the Groq client so the module imports without a key."""
+    global _CLIENT
+    if _CLIENT is None:
+        key = os.getenv("GROQ_API_KEY")
+        if not key:
+            raise RuntimeError("GROQ_API_KEY not set")
+        from groq import Groq
+        _CLIENT = Groq(api_key=key)
+    return _CLIENT
 
 def load_questions_from_files(file_paths):
     all_q = []
@@ -36,7 +56,8 @@ def load_questions_from_files(file_paths):
             print(f"Warning: Unexpected type in {fp}. Skipping.")
     return all_q
 
-def solve_with_reasoning(q, client):
+def solve_with_reasoning(q, client, model=None):
+    model = model or MODEL
     opts = "\n".join([f"{k}) {v}" for k, v in q["options"].items()])
     system = (
         "You are a diligent student taking a multiple-choice test. "
@@ -58,7 +79,8 @@ def solve_with_reasoning(q, client):
     """
     start = time.perf_counter()
     resp = client.chat.completions.create(
-        model=MODEL,
+        # model=MODEL,
+        model=model,
         messages=[{"role": "system", "content": system}, {"role": "user", "content": prompt}],
         temperature=0.0,
         max_tokens=1000
@@ -107,14 +129,16 @@ def main():
             except ValueError:
                 show_limit = len(questions)
 
-    client = Groq(api_key=api_key)
+    # client = Groq(api_key=api_key)
+    client = _get_client()
     results_by_diff = defaultdict(list)
     all_results = []
 
     for i, q in enumerate(questions, 1):
         diff = q.get("difficulty", "Unknown")
         print(f"[{i}/{len(questions)}] {diff}: {q['question'][:40]}...")
-        res = solve_with_reasoning(q, client)
+        # res = solve_with_reasoning(q, client)
+        res = solve_with_reasoning(q, client, model=args.model)
         results_by_diff[diff].append(res)
         all_results.append((i-1, q, res))
 

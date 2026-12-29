@@ -33,10 +33,10 @@ class Store:
 
     # keys
     @property
-    def secure_available(self) -> bool:
+    def secure_available(self):
         return self._kr is not None
 
-    def set_api_key(self, provider: str, key: str) -> str:
+    def set_api_key(self, provider, key):
         """Returns where the key ended up: 'keychain' or 'session'."""
         if self._kr is not None:
             try:
@@ -48,7 +48,7 @@ class Store:
         self._mem[provider] = key
         return "session"
 
-    def get_api_key(self, provider: str) -> str:
+    def get_api_key(self, provider):
         if provider in self._mem:
             return self._mem[provider]
         if self._kr is not None:
@@ -61,10 +61,10 @@ class Store:
         env = services.PROVIDERS.get(provider, {}).get("env")
         return os.environ.get(env, "") if env else ""
 
-    def has_api_key(self, provider: str) -> bool:
+    def has_api_key(self, provider):
         return bool(self.get_api_key(provider))
 
-    def delete_api_key(self, provider: str):
+    def delete_api_key(self, provider):
         self._mem.pop(provider, None)
         if self._kr is not None:
             try:
@@ -72,10 +72,12 @@ class Store:
             except Exception:
                 pass
 
-    def llm_config(self) -> services.LLMConfig:
-        provider = self.get("provider", "Anthropic")
+    def llm_config(self):
+        # provider = self.get("provider", "Anthropic")
+        provider = self.get("provider", "Groq")
         if provider not in services.PROVIDERS:
-            provider = "Anthropic"
+            # provider = "Anthropic"
+            provider = "Groq"
         models = services.PROVIDERS[provider]["models"]
         model = self.get("model/" + provider, models[0] if models else "")
         return services.LLMConfig(
@@ -114,3 +116,32 @@ class Worker(QThread):
             self.failed.emit(f"{type(e).__name__}: {e}")
         else:
             self.done.emit(res)
+
+
+# Keep detached running QThreads alive until they finish.
+_RETAINED_WORKERS = set()
+
+
+def _disconnect_worker(worker):
+    for sig in (worker.progress, worker.done, worker.failed):
+        try:
+            sig.disconnect()
+        except (RuntimeError, TypeError):
+            pass
+
+
+def retain_worker(worker):
+    """Disconnect UI callbacks and keep a running QThread alive until finished."""
+    _disconnect_worker(worker)
+    try:
+        worker.setParent(None)
+    except RuntimeError:
+        pass
+    _RETAINED_WORKERS.add(worker)
+    worker.finished.connect(lambda w=worker: _RETAINED_WORKERS.discard(w))
+    if not worker.isRunning():
+        _RETAINED_WORKERS.discard(worker)
+
+
+def running_retained_workers():
+    return [w for w in list(_RETAINED_WORKERS) if w.isRunning()]

@@ -8,16 +8,36 @@ import nltk
 from nltk.corpus import stopwords
 from nltk.stem import PorterStemmer
 
-# Download the data quietly if it's not already there
-try:
-    nltk.data.find('corpora/stopwords')
-except LookupError:
-    nltk.download('stopwords', quiet=True)
+# Avoid NLTK download / corpus loading at import time.
+# # Download the data quietly if it's not already there
+# try:
+#     nltk.data.find('corpora/stopwords')
+# except LookupError:
+#     nltk.download('stopwords', quiet=True)
+#
+# _stemmer = PorterStemmer()
+# _stop_words = set(stopwords.words('english'))
+_stemmer = None
+_stop_words = set()
+_nltk_ready = False
 
-_stemmer = PorterStemmer()
-_stop_words = set(stopwords.words('english'))
+
+def _ensure_nltk_ready():
+    """Download/load NLTK stopwords on first tokenization."""
+    global _stemmer, _stop_words, _nltk_ready
+    if _nltk_ready:
+        return
+    try:
+        nltk.data.find('corpora/stopwords')
+    except LookupError:
+        nltk.download('stopwords', quiet=True)
+    _stemmer = PorterStemmer()
+    _stop_words = set(stopwords.words('english'))
+    _nltk_ready = True
+
 
 def _tokenize(text):
+    _ensure_nltk_ready()
     text = text.lower()
     # Replace punctuation with spaces
     text = re.sub(r"[^a-z0-9\s]", " ", text)

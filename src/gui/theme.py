@@ -153,11 +153,11 @@ QScrollBar:horizontal { height: 0; }
 """)
 
 
-def build_qss(mode: str) -> str:
+def build_qss(mode):
     return QSS.substitute(PALETTES[mode])
 
 
-def build_palette(mode: str) -> QPalette:
+def build_palette(mode):
     p = PALETTES[mode]
     pal = QPalette()
     pal.setColor(QPalette.Window, QColor(p["bg"]))

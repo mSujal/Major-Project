@@ -1,5 +1,6 @@
 import pandas as pd
 import numpy as np
+from pathlib import Path
 from sklearn.metrics import cohen_kappa_score, confusion_matrix, accuracy_score
 from scipy.stats import spearmanr
 import matplotlib.pyplot as plt
@@ -8,9 +9,25 @@ import seaborn as sns
 # -------------------------------------------------------------------
 # CONFIGURATION
 # -------------------------------------------------------------------
-CSV_PATH = '/home/sujal/Programming/MajorProject/evaluation/all_features_combined.csv'
-OUTPUT_DIR = '/home/sujal/Programming/MajorProject/evaluation'
+_PROJECT_ROOT = Path(__file__).resolve().parents[3]  # src/difficulty_estimation/scripts/<file>
+DATA_DIR = _PROJECT_ROOT / "data"
+
+# CSV_PATH = '/home/sujal/Programming/MajorProject/evaluation/all_features_combined.csv'
+# OUTPUT_DIR = '/home/sujal/Programming/MajorProject/evaluation'
+INPUT_CANDIDATES = [
+    DATA_DIR / "evaluation" / "all_features_combined.csv",
+    DATA_DIR / "clean_dataset" / "all_features_combined.csv",
+]
+CSV_PATH = next((p for p in INPUT_CANDIDATES if p.exists()), INPUT_CANDIDATES[0])
+OUTPUT_DIR = DATA_DIR / "evaluation"
+OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 # -------------------------------------------------------------------
+
+if not Path(CSV_PATH).exists():
+    raise SystemExit(
+        f"Input feature table not found: {CSV_PATH}\n"
+        "Generate all_features_combined.csv into data/evaluation/ first."
+    )
 
 df = pd.read_csv(CSV_PATH)
 
